@@ -630,37 +630,12 @@ fn value_string(value: &Value) -> Option<String> {
 
 fn parse_fixed(channel: &str, coin: &str, raw: &str, field: &str) -> Result<FixedPoint, NormalizeError> {
     let text = raw.trim();
-    if text.is_empty() { return Err(NormalizeError::coin(channel, coin, format!("{field} is empty"))); }
-    let bytes = text.as_bytes();
-    let mut index = 0;
-    let negative = match bytes.first() {
-        Some(b'-') => { index = 1; true }
-        Some(b'+') => { index = 1; false }
-        _ => false,
-    };
-    let start_digits = index;
-    while index < bytes.len() && bytes[index].is_ascii_digit() { index += 1; }
-    let whole_end = index;
-    let mut fractional_start = index;
-    if index < bytes.len() && bytes[index] == b'.' {
-        index += 1;
-        fractional_start = index;
-        while index < bytes.len() && bytes[index].is_ascii_digit() { index += 1; }
+    if text.is_empty() {
+        return Err(NormalizeError::coin(channel, coin, format!("{field} is empty")));
     }
-    if index != bytes.len() || (whole_end == start_digits && fractional_start == whole_end) {
-        return Err(NormalizeError::coin(channel, coin, format!("invalid {field} numeric string {raw:?}")));
-    }
-    let whole = &text[start_digits..whole_end];
-    let fraction = if fractional_start < bytes.len() { &text[fractional_start..] } else { "" };
-    if whole.is_empty() && fraction.is_empty() {
-        return Err(NormalizeError::coin(channel, coin, format!("invalid {field} numeric string {raw:?}")));
-    }
-    let scale = u32::try_from(fraction.len()).map_err(|_| NormalizeError::coin(channel, coin, "numeric scale overflows u32"))?;
-    let digits = format!("{whole}{fraction}");
-    let magnitude = digits.parse::<i128>().map_err(|_| NormalizeError::coin(channel, coin, format!("invalid {field} numeric string {raw:?}")))?;
-    let value = if negative { magnitude.checked_neg() } else { Some(magnitude) }
-        .ok_or_else(|| NormalizeError::coin(channel, coin, format!("{field} overflows fixed point")))?;
-    Ok(FixedPoint::new(value, scale))
+    FixedPoint::parse(text).map_err(|reason| {
+        NormalizeError::coin(channel, coin, format!("invalid {field} numeric string {raw:?}: {reason}"))
+    })
 }
 
 fn context_coin(context: &AssetContext) -> Option<String> {
