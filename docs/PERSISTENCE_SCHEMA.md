@@ -6,8 +6,8 @@ The default database is `deribit_btc`; `CLICKHOUSE_DATABASE` may select an
 isolated database namespace. The schema is bootstrapped by `deribit-clickhouse`
 from [`crates/deribit-clickhouse/schema.sql`](../crates/deribit-clickhouse/schema.sql).
 
-- `instruments` is the durable metadata registry. It uses `ReplacingMergeTree(observed_at_ms)` and is keyed by `instrument_key`; consumers should use `FINAL` when they require the latest row after a refresh.
-- `feed_events` is the immutable raw normalized-event landing table.
+- `instruments` is the durable metadata registry. It uses `ReplacingMergeTree(observed_at_ms)` and is keyed by `instrument_key`; consumers should use `FINAL` when they require the latest row after a refresh. Columns use Deribit identity (`instrument_name`, `quote`, `instrument_id`) rather than HIP-3 `dex`/`coin`.
+- `feed_events` is the immutable raw normalized-event landing table (`instrument_name` + `quote`).
 - `mids`, `asset_contexts`, `trades`, and `book_snapshots` are typed analytical projections populated asynchronously from normalized events.
 - `subscription_events` and `feed_status` retain operational state.
 - Every event and typed projection row carries an `event_id`. For journal data, this is the stable identity derived from the stream, UTC day, and frame-header offset (`stream:day:offset`); replaying a frame therefore does not create a new logical event identity.
