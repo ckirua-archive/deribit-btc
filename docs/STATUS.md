@@ -31,7 +31,7 @@ Public Deribit BTC non-option market-data feed:
 3. `feat/ws-metadata` — [#3](https://github.com/arathi-mercat/deribit-btc/pull/3)
 4. `feat/normalize-tcp` — [#4](https://github.com/arathi-mercat/deribit-btc/pull/4)
 5. `feat/persist` — [#5](https://github.com/arathi-mercat/deribit-btc/pull/5)
-6. `feat/deploy-docs` — this PR
+6. `feat/deploy-docs` — [#6](https://github.com/arathi-mercat/deribit-btc/pull/6)
 
 ## Runtime defaults
 
