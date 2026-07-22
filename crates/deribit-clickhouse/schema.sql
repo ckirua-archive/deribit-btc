@@ -6,10 +6,9 @@ CREATE TABLE IF NOT EXISTS `deribit_btc`.`instruments`
     symbol_id UInt64,
     asset_id UInt32,
     market_kind LowCardinality(String),
-    dex LowCardinality(String),
-    coin LowCardinality(String),
-    dex_index Nullable(UInt32),
-    metadata_index UInt32,
+    instrument_name LowCardinality(String),
+    quote LowCardinality(String),
+    instrument_id UInt32,
     size_decimals UInt8,
     price_decimals Nullable(UInt8),
     tradeable Bool,
@@ -26,14 +25,15 @@ CREATE TABLE IF NOT EXISTS `deribit_btc`.`feed_events`
     exchange_ts_ms Nullable(UInt64),
     source LowCardinality(String),
     market_kind LowCardinality(String),
-    dex LowCardinality(String),
-    coin LowCardinality(String),
+    instrument_name LowCardinality(String),
+    quote LowCardinality(String),
     payload String
 )
 ENGINE = MergeTree
 PARTITION BY toDate(toDateTime(received_at_ms / 1000))
-ORDER BY (source, received_at_ms, coin, event_id)
+ORDER BY (source, received_at_ms, instrument_name, event_id)
 TTL toDateTime(received_at_ms / 1000) + INTERVAL 180 DAY;
+
 CREATE TABLE IF NOT EXISTS `deribit_btc`.`mids`
 (
     event_id String DEFAULT '',
@@ -46,6 +46,7 @@ ENGINE = MergeTree
 PARTITION BY toDate(toDateTime(received_at_ms / 1000))
 ORDER BY (instrument_key, received_at_ms)
 TTL toDateTime(received_at_ms / 1000) + INTERVAL 365 DAY;
+
 CREATE TABLE IF NOT EXISTS `deribit_btc`.`asset_contexts`
 (
     event_id String DEFAULT '',
@@ -77,7 +78,6 @@ PARTITION BY toDate(toDateTime(received_at_ms / 1000))
 ORDER BY (instrument_key, received_at_ms, trade_id)
 TTL toDateTime(received_at_ms / 1000) + INTERVAL 365 DAY;
 
-
 CREATE TABLE IF NOT EXISTS `deribit_btc`.`book_snapshots`
 (
     event_id String DEFAULT '',
@@ -92,6 +92,7 @@ ENGINE = MergeTree
 PARTITION BY toDate(toDateTime(received_at_ms / 1000))
 ORDER BY (instrument_key, received_at_ms, sequence)
 TTL toDateTime(received_at_ms / 1000) + INTERVAL 90 DAY;
+
 CREATE TABLE IF NOT EXISTS `deribit_btc`.`subscription_events`
 (
     event_id String DEFAULT '',
@@ -117,7 +118,6 @@ ENGINE = MergeTree
 PARTITION BY toDate(toDateTime(received_at_ms / 1000))
 ORDER BY received_at_ms
 TTL toDateTime(received_at_ms / 1000) + INTERVAL 180 DAY;
-
 
 CREATE TABLE IF NOT EXISTS `deribit_btc`.`journal_checkpoints`
 (

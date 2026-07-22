@@ -836,7 +836,7 @@ impl EventRow {
         let (market_kind, instrument_name, quote) = market
             .map(|key| {
                 (
-                    format!("{:?}", key.kind).to_ascii_lowercase(),
+                    format!("{}", key.kind),
                     key.instrument_name,
                     key.quote.as_str().to_owned(),
                 )
