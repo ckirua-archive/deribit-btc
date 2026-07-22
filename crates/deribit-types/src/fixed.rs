@@ -267,6 +267,11 @@ impl FixedPoint {
     pub const fn new(value: i128, scale: u32) -> Self { Self { value, scale } }
     pub const fn zero() -> Self { Self { value: 0, scale: 0 } }
 
+    /// Parse a decimal string, including scientific notation (`1.2e-7`).
+    pub fn parse(input: &str) -> Result<Self, &'static str> {
+        parse_decimal(input.trim())
+    }
+
     pub fn from_integer(value: i128) -> Self { Self::new(value, 0) }
 
     pub fn rescale(self, scale: u32) -> Option<Self> {
@@ -354,6 +359,8 @@ mod tests {
             "170141183460469231731687303715884105728"
         )
         .is_err());
+        let sci = FixedPoint::parse("9.45282728180086e-7").expect("scientific notation");
+        assert!(sci.to_string().starts_with("0.0000009"));
     }
 
     #[test]
