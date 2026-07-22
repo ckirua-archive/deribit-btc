@@ -437,11 +437,19 @@ pub fn market_from_instrument_name(name: &str) -> Option<MarketKey> {
         "BTC_USDC" => Some(MarketKey::spot("BTC_USDC", QuoteCurrency::Usdc)),
         "BTC_USDT" => Some(MarketKey::spot("BTC_USDT", QuoteCurrency::Usdt)),
         "BTC_USDE" => Some(MarketKey::spot("BTC_USDE", QuoteCurrency::Usde)),
-        other if other.contains("_USDC") && other.ends_with("-PERPETUAL") => {
+        other if other.starts_with("BTC_USDC-") => {
             Some(MarketKey::future(other, QuoteCurrency::Usdc))
         }
-        other if other.contains('-') => Some(MarketKey::future(other, QuoteCurrency::Usd)),
-        other if other.contains('_') => Some(MarketKey::spot(other, QuoteCurrency::Usdc)),
+        other if other.starts_with("BTC-") => Some(MarketKey::future(other, QuoteCurrency::Usd)),
+        other if other == "BTC_USDT" || other.starts_with("BTC_USDT") => {
+            Some(MarketKey::spot(other, QuoteCurrency::Usdt))
+        }
+        other if other == "BTC_USDE" || other.starts_with("BTC_USDE") => {
+            Some(MarketKey::spot(other, QuoteCurrency::Usde))
+        }
+        other if other.contains('_') && !other.contains('-') => {
+            Some(MarketKey::spot(other, QuoteCurrency::Usdc))
+        }
         _ => None,
     }
 }
