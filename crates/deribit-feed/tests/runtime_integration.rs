@@ -8,7 +8,6 @@ use deribit_types::{
     FeedChannel, MarketKey, MetadataSymbol, QuoteCurrency, SubscriptionKey, SymbolRegistry, TradeSide,
 };
 use serde_json::json;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 fn fixture_snapshot() -> MetadataSnapshot {
@@ -27,10 +26,9 @@ fn fixture_snapshot() -> MetadataSnapshot {
         symbols,
         database_symbols,
         source: MetadataSource {
-            perp_dexs: json!([{ "name": "xyz" }, { "name": "flx" }]),
-            primary_meta_and_asset_ctxs: json!([]),
-            hip3_meta_and_asset_ctxs: BTreeMap::new(),
-            spot_meta_and_asset_ctxs: json!([]),
+            btc_futures: json!({"result": []}),
+            usdc_futures: json!({"result": []}),
+            btc_spots: json!({"result": []}),
         },
     }
 }

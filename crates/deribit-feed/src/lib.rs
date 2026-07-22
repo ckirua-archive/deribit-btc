@@ -19,7 +19,11 @@ pub mod orchestrator;
 pub mod server;
 
 pub use error::MetadataError;
-pub use metadata::{parse_hip3_meta, parse_hype_spot, parse_perp_dexes, parse_primary_meta, BoxInfoFuture, FixtureTransport, DeribitRestClient, InfoRequest, InfoTransport, MetadataClient, MetadataDiscovery, MetadataFixtures, MetadataSnapshot, MetadataSource, PerpDex};
+pub use metadata::{
+    parse_instruments_result, parse_instruments_symbols, BoxInfoFuture, DeribitRestClient,
+    FixtureTransport, InfoRequest, InfoTransport, MetadataClient, MetadataDiscovery,
+    MetadataFixtures, MetadataSnapshot, MetadataSource,
+};
 pub use core::{ApplyResult, BookState, FeedCore, FeedCoreError, FeedHealth, MarketTimestamps, DEFAULT_TRADE_CAPACITY};
 pub use tcp::{
     decode, encode_named, encode_named_with_max, flush_frame_batch, read_frame, read_named,

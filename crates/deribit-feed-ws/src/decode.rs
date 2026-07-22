@@ -184,6 +184,11 @@ pub struct ActiveAssetCtxPayload {
 pub fn decode_frame(text: &str) -> Result<DecodedFrame, DecodeError> {
     let value: Value = serde_json::from_str(text).map_err(|error| DecodeError::InvalidJson(error.to_string()))?;
     let object = value.as_object().ok_or(DecodeError::InvalidEnvelope)?;
+
+    if object.get("jsonrpc").is_some() {
+        return decode_deribit_rpc(object);
+    }
+
     let channel = object
         .get("channel")
         .and_then(Value::as_str)
@@ -200,6 +205,210 @@ pub fn decode_frame(text: &str) -> Result<DecodedFrame, DecodeError> {
         _ => Ok(DecodedPayload::Unknown(data)),
     }?;
     Ok(DecodedFrame { channel, data: payload })
+}
+
+fn decode_deribit_rpc(object: &Map<String, Value>) -> Result<DecodedFrame, DecodeError> {
+    if let Some(result) = object.get("result") {
+        let channels = match result {
+            Value::Array(items) => items.clone(),
+            Value::String(s) => vec![Value::String(s.clone())],
+            other => vec![other.clone()],
+        };
+        return Ok(DecodedFrame {
+            channel: "subscriptionResponse".into(),
+            data: DecodedPayload::SubscriptionResponse(SubscriptionResponse {
+                method: Some("subscribe".into()),
+                subscription: channels.first().cloned(),
+                status: Some("ok".into()),
+                success: Some(true),
+                ok: Some(true),
+                error: object.get("error").cloned(),
+            }),
+        });
+    }
+
+    if object.get("method").and_then(Value::as_str) != Some("subscription") {
+        return Ok(DecodedFrame {
+            channel: "rpc".into(),
+            data: DecodedPayload::Unknown(Value::Object(object.clone())),
+        });
+    }
+
+    let params = object
+        .get("params")
+        .and_then(Value::as_object)
+        .ok_or_else(|| malformed("subscription", "missing params"))?;
+    let channel = params
+        .get("channel")
+        .and_then(Value::as_str)
+        .ok_or_else(|| malformed("subscription", "missing channel"))?
+        .to_owned();
+    let data = params
+        .get("data")
+        .cloned()
+        .ok_or_else(|| malformed(&channel, "missing data"))?;
+    let key = decode_deribit_channel(&channel)
+        .ok_or_else(|| malformed(&channel, "unsupported Deribit channel"))?;
+    let instrument = key
+        .market
+        .as_ref()
+        .map(|m| m.instrument_name.clone())
+        .unwrap_or_default();
+
+    let payload = match key.channel {
+        FeedChannel::Book => Ok(DecodedPayload::L2Book(parse_deribit_book(
+            &channel,
+            &instrument,
+            data,
+        )?)),
+        FeedChannel::Trades => Ok(DecodedPayload::Trades(parse_deribit_trades(
+            &channel,
+            &instrument,
+            data,
+        )?)),
+        FeedChannel::Ticker => Ok(DecodedPayload::ActiveAssetCtx(Box::new(
+            parse_deribit_ticker(&channel, &instrument, data)?,
+        ))),
+    }?;
+    Ok(DecodedFrame { channel, data: payload })
+}
+
+fn parse_deribit_book(
+    channel: &str,
+    instrument: &str,
+    data: Value,
+) -> Result<L2BookPayload, DecodeError> {
+    let object = data
+        .as_object()
+        .ok_or_else(|| malformed(channel, "book data must be an object"))?;
+    let mut bids = Vec::new();
+    let mut asks = Vec::new();
+    for (field, levels) in [("bids", &mut bids), ("asks", &mut asks)] {
+        let Some(rows) = object.get(field).and_then(Value::as_array) else {
+            continue;
+        };
+        for row in rows {
+            let level = match row {
+                Value::Array(cols) if cols.len() >= 2 => L2BookLevel {
+                    px: wire_number_string(&cols[0]).ok_or_else(|| malformed(channel, "bad book px"))?,
+                    sz: wire_number_string(&cols[1]).ok_or_else(|| malformed(channel, "bad book sz"))?,
+                    n: cols.get(3).and_then(Value::as_u64),
+                },
+                Value::Object(map) => L2BookLevel {
+                    px: map
+                        .get("price")
+                        .or_else(|| map.get("px"))
+                        .and_then(wire_number_string)
+                        .ok_or_else(|| malformed(channel, "bad book px"))?,
+                    sz: map
+                        .get("amount")
+                        .or_else(|| map.get("sz"))
+                        .and_then(wire_number_string)
+                        .ok_or_else(|| malformed(channel, "bad book sz"))?,
+                    n: map.get("orders").and_then(Value::as_u64),
+                },
+                _ => return Err(malformed(channel, "book level must be array or object")),
+            };
+            levels.push(level);
+        }
+    }
+    Ok(L2BookPayload {
+        coin: instrument.to_owned(),
+        time: object
+            .get("timestamp")
+            .and_then(Value::as_u64)
+            .or_else(|| object.get("change_id").and_then(Value::as_u64)),
+        sequence: object.get("change_id").and_then(Value::as_u64),
+        levels: vec![bids, asks],
+    })
+}
+
+fn parse_deribit_trades(
+    channel: &str,
+    instrument: &str,
+    data: Value,
+) -> Result<TradesPayload, DecodeError> {
+    let rows = match data {
+        Value::Array(rows) => rows,
+        Value::Object(_) => vec![data],
+        _ => return Err(malformed(channel, "trades data must be array or object")),
+    };
+    let mut trades = Vec::with_capacity(rows.len());
+    for row in rows {
+        let object = row
+            .as_object()
+            .ok_or_else(|| malformed(channel, "trade must be an object"))?;
+        trades.push(TradePayload {
+            coin: object
+                .get("instrument_name")
+                .and_then(Value::as_str)
+                .unwrap_or(instrument)
+                .to_owned(),
+            px: object
+                .get("price")
+                .and_then(wire_number_string)
+                .ok_or_else(|| malformed(channel, "trade missing price"))?,
+            sz: object
+                .get("amount")
+                .and_then(wire_number_string)
+                .ok_or_else(|| malformed(channel, "trade missing amount"))?,
+            side: object.get("direction").and_then(Value::as_str).map(str::to_owned),
+            time: object.get("timestamp").and_then(Value::as_u64),
+            hash: None,
+            tid: object
+                .get("trade_id")
+                .map(|v| match v {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                }),
+            users: None,
+            extra: BTreeMap::new(),
+        });
+    }
+    Ok(TradesPayload { trades })
+}
+
+fn parse_deribit_ticker(
+    channel: &str,
+    instrument: &str,
+    data: Value,
+) -> Result<ActiveAssetCtxPayload, DecodeError> {
+    let object = data
+        .as_object()
+        .ok_or_else(|| malformed(channel, "ticker data must be an object"))?;
+    let mark = object
+        .get("mark_price")
+        .or_else(|| object.get("last_price"))
+        .and_then(wire_number_string);
+    let index = object.get("index_price").and_then(wire_number_string);
+    let funding = object.get("funding_8h").and_then(wire_number_string);
+    Ok(ActiveAssetCtxPayload {
+        coin: instrument.to_owned(),
+        ctx: AssetContext {
+            day_ntl_vlm: None,
+            funding,
+            impact_pxs: None,
+            mark_px: mark,
+            mid_px: object.get("best_bid_price").and_then(wire_number_string),
+            oracle_px: index,
+            open_interest: object.get("open_interest").and_then(wire_number_string),
+            prev_day_px: None,
+            premium: None,
+            day_base_vlm: None,
+            basis: None,
+            last_update: object.get("timestamp").and_then(Value::as_u64),
+            extra: BTreeMap::new(),
+        },
+        time: object.get("timestamp").and_then(Value::as_u64),
+    })
+}
+
+fn wire_number_string(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
 }
 
 /// Alias useful to runtimes that call websocket payloads messages.
@@ -456,5 +665,30 @@ mod tests {
             decode_frame(&frame.to_string()).is_err(),
             "malformed acknowledgement should be rejected"
         );
+    }
+
+    #[test]
+    fn decodes_deribit_rpc_book_notification() {
+        let frame = decode_frame(
+            r#"{"jsonrpc":"2.0","method":"subscription","params":{"channel":"book.BTC-PERPETUAL.none.10.100ms","data":{"timestamp":1,"change_id":9,"bids":[[100.5,10.0]],"asks":[[101.0,5.0]]}}}"#,
+        )
+        .expect("Deribit book notification should decode");
+        assert_eq!(frame.channel, "book.BTC-PERPETUAL.none.10.100ms");
+        let DecodedPayload::L2Book(book) = frame.data else {
+            panic!("expected L2 book");
+        };
+        assert_eq!(book.coin, "BTC-PERPETUAL");
+        assert_eq!(book.levels[0][0].px, "100.5");
+        assert_eq!(book.levels[1][0].sz, "5.0");
+    }
+
+    #[test]
+    fn decode_deribit_channel_parses_book_trades_ticker() {
+        let book = decode_deribit_channel("book.BTC-PERPETUAL.none.10.100ms").unwrap();
+        assert_eq!(book.channel, deribit_types::FeedChannel::Book);
+        let trades = decode_deribit_channel("trades.BTC_USDC-PERPETUAL.100ms").unwrap();
+        assert_eq!(trades.channel, deribit_types::FeedChannel::Trades);
+        let ticker = decode_deribit_channel("ticker.BTC_USDC.100ms").unwrap();
+        assert_eq!(ticker.channel, deribit_types::FeedChannel::Ticker);
     }
 }
