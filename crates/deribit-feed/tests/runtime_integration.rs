@@ -5,7 +5,7 @@ use deribit_feed::{
 use deribit_feed_ws::decode_frame;
 use deribit_journal::{JournalConfig, JournalWriter};
 use deribit_types::{
-    FeedChannel, MarketKey, MetadataSymbol, SubscriptionKey, SymbolRegistry, TradeSide,
+    FeedChannel, MarketKey, MetadataSymbol, QuoteCurrency, SubscriptionKey, SymbolRegistry, TradeSide,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -13,14 +13,14 @@ use std::sync::Arc;
 
 fn fixture_snapshot() -> MetadataSnapshot {
     let symbols = vec![
-        MetadataSymbol::hype_perp(0, 2),
-        MetadataSymbol::hype_spot(107, 2),
-        MetadataSymbol::hip3_perp("xyz", "BTC", 0, 0, 3),
-        MetadataSymbol::hip3_perp("flx", "ETH", 1, 0, 3),
+        MetadataSymbol::future("BTC-PERPETUAL", QuoteCurrency::Usd, 210838, 0, 2),
+        MetadataSymbol::spot("BTC_USDC", QuoteCurrency::Usdc, 1001, 4, 2),
+        MetadataSymbol::future("BTC-25SEP26", QuoteCurrency::Usd, 125, 0, 3),
+        MetadataSymbol::future("BTC_USDC-PERPETUAL", QuoteCurrency::Usdc, 211704, 4, 1),
     ];
     let mut database_symbols = symbols.clone();
-    database_symbols.push(MetadataSymbol::primary_perp("BTC", 1, 3));
-    database_symbols.push(MetadataSymbol::spot("@200", 200, 2));
+    database_symbols.push(MetadataSymbol::future("BTC-PERPETUAL", QuoteCurrency::Usd, 210838, 0, 3));
+    database_symbols.push(MetadataSymbol::spot("BTC_USDT", QuoteCurrency::Usdt, 1002, 4, 2));
     let registry = SymbolRegistry::complete_universe(symbols.clone()).expect("complete fixture registry");
     MetadataSnapshot {
         registry,
@@ -65,7 +65,7 @@ fn normalize_runtime_core_and_queue_update_complete_fixture() {
         &mut runtime,
         r#"{
             "channel":"allMids",
-            "data":{"mids":{"HYPE":"107.25","@107":"107.30","xyz:BTC":"123.4","flx:ETH":"55.5","UNKNOWN":"1.0"},"time":1700000000}
+            "data":{"mids":{"BTC-PERPETUAL":"107.25","BTC_USDC":"107.30","BTC-25SEP26":"123.4","BTC_USDC-PERPETUAL":"55.5","UNKNOWN":"1.0"},"time":1700000000}
         }"#,
         1700000010,
     );
@@ -78,9 +78,9 @@ fn normalize_runtime_core_and_queue_update_complete_fixture() {
         r#"{
             "channel":"allDexsAssetCtxs",
             "data":[
-                {"ctxs":[{"markPx":"107.20","midPx":"107.25","oraclePx":"107.10","funding":"0.001"}]},
-                {"dex":"xyz","ctxs":[{"coin":"BTC","markPx":"123.30","oraclePx":"123.20","funding":"0.002"}]},
-                {"dex":"flx","ctxs":[{"coin":"ETH","markPx":"55.40","oraclePx":"55.30","funding":"0.003"}]}
+                {"ctxs":[{"coin":"BTC-PERPETUAL","markPx":"107.20","midPx":"107.25","oraclePx":"107.10","funding":"0.001"}]},
+                {"dex":"xyz","ctxs":[{"coin":"BTC-25SEP26","markPx":"123.30","oraclePx":"123.20","funding":"0.002"}]},
+                {"dex":"flx","ctxs":[{"coin":"BTC_USDC-PERPETUAL","markPx":"55.40","oraclePx":"55.30","funding":"0.003"}]}
             ]
         }"#,
         1700000020,
@@ -91,7 +91,7 @@ fn normalize_runtime_core_and_queue_update_complete_fixture() {
         &mut runtime,
         r#"{
             "channel":"activeAssetCtx",
-            "data":{"coin":"HYPE","time":1700000030,"ctx":{"markPx":"107.35","oraclePx":"107.30","funding":"0.0001"}}
+            "data":{"coin":"BTC-PERPETUAL","time":1700000030,"ctx":{"markPx":"107.35","oraclePx":"107.30","funding":"0.0001"}}
         }"#,
         1700000031,
     );
@@ -100,7 +100,7 @@ fn normalize_runtime_core_and_queue_update_complete_fixture() {
         &mut runtime,
         r#"{
             "channel":"activeAssetCtx",
-            "data":{"coin":"HYPE","time":1700000032,"ctx":{"markPx":"107.35","oraclePx":"107.30","funding":"0.0001"}}
+            "data":{"coin":"BTC-PERPETUAL","time":1700000032,"ctx":{"markPx":"107.35","oraclePx":"107.30","funding":"0.0001"}}
         }"#,
         1700000033,
     );
@@ -111,7 +111,7 @@ fn normalize_runtime_core_and_queue_update_complete_fixture() {
         &mut runtime,
         r#"{
             "channel":"l2Book",
-            "data":{"coin":"xyz:BTC","time":1700000040,"sequence":7,"levels":[[{"px":"123.0","sz":"2.5","n":1}],[{"px":"124.0","sz":"1.5","n":2}]]}
+            "data":{"coin":"BTC-25SEP26","time":1700000040,"sequence":7,"levels":[[{"px":"123.0","sz":"2.5","n":1}],[{"px":"124.0","sz":"1.5","n":2}]]}
         }"#,
         1700000041,
     );
@@ -122,8 +122,8 @@ fn normalize_runtime_core_and_queue_update_complete_fixture() {
         r#"{
             "channel":"trades",
             "data":[
-                {"coin":"flx:ETH","px":"55.4","sz":"0.7","side":"A","time":1700000050,"tid":"trade-1"},
-                {"coin":"flx:ETH","px":"55.6","sz":"0.3","side":"B","time":1700000051,"tid":"trade-2"},
+                {"coin":"BTC_USDC-PERPETUAL","px":"55.4","sz":"0.7","side":"A","time":1700000050,"tid":"trade-1"},
+                {"coin":"BTC_USDC-PERPETUAL","px":"55.6","sz":"0.3","side":"B","time":1700000051,"tid":"trade-2"},
                 {"coin":"UNKNOWN","px":"1.0","sz":"1.0","side":"B","time":1700000052}
             ]
         }"#,
@@ -132,15 +132,15 @@ fn normalize_runtime_core_and_queue_update_complete_fixture() {
     assert_eq!(trade_ignored.len(), 1);
     assert_eq!(trade_ignored[0].coin.as_deref(), Some("UNKNOWN"));
 
-    let hype = MarketKey::hype_perp();
-    let spot = MarketKey::hype_spot(107);
-    let xyz_btc = MarketKey::hip3_perp("xyz", "BTC");
-    let flx_eth = MarketKey::hip3_perp("flx", "ETH");
+    let hype = MarketKey::btc_perpetual();
+    let spot = MarketKey::spot("BTC_USDC", QuoteCurrency::Usdc);
+    let xyz_btc = MarketKey::future("BTC-25SEP26", QuoteCurrency::Usd);
+    let flx_eth = MarketKey::future("BTC_USDC-PERPETUAL", QuoteCurrency::Usdc);
     assert_eq!(registry.len(), 4);
-    assert_eq!(runtime.core().mid(&hype).expect("HYPE mid"), deribit_types::Price::new(10725, 2));
+    assert_eq!(runtime.core().mid(&hype).expect("BTC-PERPETUAL mid"), deribit_types::Price::new(10725, 2));
     assert_eq!(runtime.core().mid(&spot).expect("spot mid"), deribit_types::Price::new(10730, 2));
-    assert_eq!(runtime.core().mid(&xyz_btc).expect("HIP-3 BTC mid"), deribit_types::Price::new(1234, 1));
-    assert_eq!(runtime.core().mid(&flx_eth).expect("HIP-3 ETH mid"), deribit_types::Price::new(555, 1));
+    assert_eq!(runtime.core().mid(&xyz_btc).expect("dated future mid"), deribit_types::Price::new(1234, 1));
+    assert_eq!(runtime.core().mid(&flx_eth).expect("USDC perp mid"), deribit_types::Price::new(555, 1));
     assert_eq!(runtime.core().asset_context(&hype).and_then(|ctx| ctx.mark_price), Some(deribit_types::Price::new(10735, 2)));
     assert_eq!(
         runtime.core().asset_context(&spot).and_then(|ctx| ctx.mark_price),
@@ -175,24 +175,24 @@ fn malformed_numeric_payload_is_typed_and_unknown_market_is_reported() {
     let snapshot = fixture_snapshot();
     let registry = snapshot.registry.clone();
     let bad_frame = decode_frame(
-        r#"{"channel":"l2Book","data":{"coin":"xyz:BTC","sequence":1,"levels":[[{"px":"not-a-number","sz":"1"}],[]]}}"#,
+        r#"{"channel":"l2Book","data":{"coin":"BTC-25SEP26","sequence":1,"levels":[[{"px":"not-a-number","sz":"1"}],[]]}}"#,
     )
     .expect("decoder retains malformed numeric strings for normalizer");
     let error = normalize_frame(bad_frame, &registry, 20).expect_err("bad numeric payload must fail");
     assert!(matches!(
         error,
-        NormalizeError::Malformed { channel, coin, .. } if channel == "l2Book" && coin == "BTC"
+        NormalizeError::Malformed { channel, coin, .. } if channel == "l2Book" && coin == "BTC-25SEP26"
     ));
 
     let unknown_frame = decode_frame(
-        r#"{"channel":"allMids","data":{"mids":{"missing:COIN":"1.0"}}}"#,
+        r#"{"channel":"allMids","data":{"mids":{"UNKNOWN-FUTURE":"1.0"}}}"#,
     )
     .expect("unknown coin frame should decode");
     let normalized = normalize_frame(unknown_frame, &registry, 21).expect("unknown coin is not malformed");
     assert_eq!(normalized.len(), 1);
     assert!(matches!(
         &normalized[0],
-        Normalized::Ignored(value) if value.channel == "allMids" && value.coin.as_deref() == Some("missing:COIN")
+        Normalized::Ignored(value) if value.channel == "allMids" && value.coin.as_deref() == Some("UNKNOWN-FUTURE")
     ));
 }
 
@@ -210,7 +210,7 @@ async fn journal_writer_sink_accepts_normalized_event_without_waiting_for_disk()
         .expect("runtime fixture should construct")
         .with_journal_writer(Arc::clone(&writer));
     let normalized = normalize_frame(
-        decode_frame(r#"{"channel":"allMids","data":{"mids":{"HYPE":"107.25"},"time":1}}"#)
+        decode_frame(r#"{"channel":"allMids","data":{"mids":{"BTC-PERPETUAL":"107.25"},"time":1}}"#)
             .expect("mid fixture should decode"),
         runtime.registry(),
         2,
@@ -237,7 +237,7 @@ async fn journal_writer_sink_accepts_normalized_event_without_waiting_for_disk()
 fn protocol_named_messagepack_round_trips_and_rejects_unsupported_subscription() {
     let snapshot = fixture_snapshot();
     let registry = snapshot.registry;
-    let market = MarketKey::hip3_perp("xyz", "BTC");
+    let market = MarketKey::future("BTC-25SEP26", QuoteCurrency::Usd);
     let request = FeedRequestEnvelope::new(42, FeedRequest::get_book(market.clone()));
     let request_bytes = deribit_feed::encode_named(&request).expect("request should encode");
     let decoded_request: FeedRequestEnvelope = decode(&request_bytes[4..]).expect("request payload should decode");
@@ -252,13 +252,17 @@ fn protocol_named_messagepack_round_trips_and_rejects_unsupported_subscription()
     let decoded_response: FeedResponseEnvelope = decode(&response_bytes[4..]).expect("response payload should decode");
     assert_eq!(decoded_response, response);
 
-    let unsupported = SubscriptionKey::global(FeedChannel::AllMids {
-        dex: Some("missing-dex".to_owned()),
-    });
+    let unsupported = SubscriptionKey {
+        market: None,
+        channel: FeedChannel::Book,
+    };
     let error = FeedRequest::subscribe(unsupported)
         .validate(&registry)
-        .expect_err("unsupported DEX subscription must be rejected");
-    assert!(matches!(error, deribit_feed::RequestValidationError::UnsupportedMarket(_)));
+        .expect_err("scopeless subscription must be rejected");
+    assert!(matches!(
+        error,
+        deribit_feed::RequestValidationError::InvalidSubscriptionScope
+    ));
 }
 
 #[test]
@@ -268,11 +272,9 @@ fn complete_discovery_partitions_exact_channels_into_disjoint_slots() {
         .clone();
     let (global, market) = partition_subscriptions(&desired);
 
-    assert_eq!(desired.len(), 15);
-    assert_eq!(global.len(), 4);
-    assert_eq!(market.len(), 11);
-    assert!(global.iter().all(|key| key.market.is_none()));
-    assert!(market.iter().all(|key| key.market.is_some()));
+    assert_eq!(desired.len(), 12);
+    assert_eq!(global.len(), 0);
+    assert_eq!(market.len(), 12);
     assert!(global.is_disjoint(&market));
     assert_eq!(global.union(&market).cloned().collect::<std::collections::BTreeSet<_>>(), desired);
 }

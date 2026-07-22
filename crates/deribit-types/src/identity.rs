@@ -1,79 +1,140 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+/// Deribit instrument kind for the BTC non-option feed universe.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MarketKind {
     #[default]
-    Perp,
+    Future,
     Spot,
 }
 
 impl fmt::Display for MarketKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self { Self::Perp => "perp", Self::Spot => "spot" })
+        f.write_str(match self {
+            Self::Future => "future",
+            Self::Spot => "spot",
+        })
     }
 }
 
-/// Canonical exchange identity. `dex` is empty for primary perps and spot markets.
+/// Quote / settlement currency for instruments in this feed.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum QuoteCurrency {
+    #[default]
+    Usd,
+    Usdc,
+    Usdt,
+    Usde,
+}
+
+impl QuoteCurrency {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Usd => "USD",
+            Self::Usdc => "USDC",
+            Self::Usdt => "USDT",
+            Self::Usde => "USDE",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_uppercase().as_str() {
+            "USD" => Some(Self::Usd),
+            "USDC" => Some(Self::Usdc),
+            "USDT" => Some(Self::Usdt),
+            "USDE" => Some(Self::Usde),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for QuoteCurrency {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Canonical Deribit market identity.
 #[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct MarketKey {
+    pub instrument_name: String,
     pub kind: MarketKind,
-    pub dex: String,
-    pub coin: String,
+    pub quote: QuoteCurrency,
 }
+
 impl fmt::Display for MarketKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}", self.kind, self.canonical_name())
+        write!(f, "{}:{}", self.kind, self.instrument_name)
     }
 }
 
-
 impl MarketKey {
-    pub fn new(kind: MarketKind, dex: impl Into<String>, coin: impl Into<String>) -> Self {
-        Self { kind, dex: dex.into(), coin: coin.into() }
+    pub fn new(
+        instrument_name: impl Into<String>,
+        kind: MarketKind,
+        quote: QuoteCurrency,
+    ) -> Self {
+        Self {
+            instrument_name: instrument_name.into(),
+            kind,
+            quote,
+        }
     }
-    pub fn primary_perp(coin: impl Into<String>) -> Self { Self::new(MarketKind::Perp, "", coin) }
-    pub fn hype_perp() -> Self { Self::primary_perp("HYPE") }
-    pub fn hip3_perp(dex: impl Into<String>, coin: impl Into<String>) -> Self {
-        Self::new(MarketKind::Perp, dex, coin)
-    }
-    pub fn spot(coin: impl Into<String>) -> Self { Self::new(MarketKind::Spot, "", coin) }
-    pub fn hype_spot(spot_universe_index: u32) -> Self { Self::spot(format!("@{spot_universe_index}")) }
 
-    pub fn is_hip3(&self) -> bool { self.kind == MarketKind::Perp && !self.dex.is_empty() }
-    pub fn is_primary_perp(&self) -> bool { self.kind == MarketKind::Perp && self.dex.is_empty() }
-    pub fn is_spot(&self) -> bool { self.kind == MarketKind::Spot }
+    pub fn future(instrument_name: impl Into<String>, quote: QuoteCurrency) -> Self {
+        Self::new(instrument_name, MarketKind::Future, quote)
+    }
+
+    pub fn spot(instrument_name: impl Into<String>, quote: QuoteCurrency) -> Self {
+        Self::new(instrument_name, MarketKind::Spot, quote)
+    }
+
+    pub fn btc_perpetual() -> Self {
+        Self::future("BTC-PERPETUAL", QuoteCurrency::Usd)
+    }
+
+    pub fn btc_usdc_perpetual() -> Self {
+        Self::future("BTC_USDC-PERPETUAL", QuoteCurrency::Usdc)
+    }
+
+    pub fn is_future(&self) -> bool {
+        self.kind == MarketKind::Future
+    }
+
+    pub fn is_spot(&self) -> bool {
+        self.kind == MarketKind::Spot
+    }
+
     pub fn canonical_name(&self) -> String {
-        if self.dex.is_empty() { self.coin.clone() } else { format!("{}:{}", self.dex, self.coin) }
+        self.instrument_name.clone()
     }
 
     pub fn validate(&self) -> Result<(), IdentityError> {
-        if self.coin.trim().is_empty() { return Err(IdentityError::EmptyCoin); }
-        if self.kind == MarketKind::Spot && !self.dex.is_empty() {
-            return Err(IdentityError::SpotDex);
+        if self.instrument_name.trim().is_empty() {
+            return Err(IdentityError::EmptyInstrument);
         }
         Ok(())
     }
 }
 
+/// Deribit `instrument_id` when present; otherwise a stable fallback.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct AssetId(pub u32);
 
 impl AssetId {
-    pub const fn primary_perp(index_in_meta: u32) -> Self { Self(index_in_meta) }
-    pub const fn hip3_perp(dex_index: u32, index_in_meta: u32) -> Self {
-        Self(100_000 + dex_index * 10_000 + index_in_meta)
+    pub const fn from_instrument_id(instrument_id: u32) -> Self {
+        Self(instrument_id)
     }
-    pub const fn spot(spot_universe_index: u32) -> Self { Self(10_000 + spot_universe_index) }
-    pub fn checked_hip3_perp(dex_index: u32, index_in_meta: u32) -> Option<Self> {
-        100_000u32.checked_add(dex_index.checked_mul(10_000)?)?.checked_add(index_in_meta).map(Self)
-    }
-    pub fn checked_spot(spot_universe_index: u32) -> Option<Self> { 10_000u32.checked_add(spot_universe_index).map(Self) }
 }
 
 impl fmt::Display for AssetId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { self.0.fmt(f) }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -81,31 +142,30 @@ impl fmt::Display for AssetId {
 pub struct SymbolId(pub u64);
 
 impl fmt::Display for SymbolId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { self.0.fmt(f) }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum IdentityError {
-    EmptyCoin,
-    EmptyDex,
-    SpotDex,
-    MissingDexIndex,
-    MissingMetadataIndex,
-    MissingSpotUniverseIndex,
+    EmptyInstrument,
+    UnsupportedQuote,
+    UnsupportedKind,
+    MissingInstrumentId,
     InvalidAssetId,
 }
 
 impl fmt::Display for IdentityError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::EmptyCoin => "coin is empty",
-            Self::EmptyDex => "HIP-3 DEX is empty",
-            Self::SpotDex => "spot market cannot have a DEX",
-            Self::MissingDexIndex => "HIP-3 DEX index is missing",
-            Self::MissingMetadataIndex => "metadata index is missing",
-            Self::MissingSpotUniverseIndex => "spot universe index is missing",
+            Self::EmptyInstrument => "instrument_name is empty",
+            Self::UnsupportedQuote => "unsupported quote currency",
+            Self::UnsupportedKind => "unsupported instrument kind",
+            Self::MissingInstrumentId => "instrument_id is missing",
             Self::InvalidAssetId => "asset ID overflow",
         })
     }
 }
+
 impl std::error::Error for IdentityError {}

@@ -279,22 +279,10 @@ fn validate_market(registry: &SymbolRegistry, market: &MarketKey) -> Result<(), 
 
 fn validate_subscription(registry: &SymbolRegistry, subscription: &SubscriptionKey) -> Result<(), RequestValidationError> {
     match (&subscription.market, &subscription.channel) {
-        (None, FeedChannel::AllMids { dex }) => {
-            if dex.as_deref().is_some_and(str::is_empty) { return Err(RequestValidationError::InvalidSubscriptionScope); }
-            if let Some(dex) = dex {
-                let supported = registry
-                    .symbols()
-                    .iter()
-                    .any(|symbol| symbol.is_active() && symbol.key.is_hip3() && symbol.key.dex == *dex);
-                if !supported {
-                    return Err(RequestValidationError::UnsupportedMarket(MarketKey::hip3_perp(dex.clone(), "*")));
-                }
-            }
-            Ok(())
+        (Some(market), FeedChannel::Book | FeedChannel::Trades | FeedChannel::Ticker) => {
+            validate_market(registry, market)
         }
-        (None, FeedChannel::AllDexsAssetCtxs) => Ok(()),
-        (Some(market), FeedChannel::L2Book | FeedChannel::Trades) => validate_market(registry, market),
-        _ => Err(RequestValidationError::InvalidSubscriptionScope),
+        (None, _) => Err(RequestValidationError::InvalidSubscriptionScope),
     }
 }
 

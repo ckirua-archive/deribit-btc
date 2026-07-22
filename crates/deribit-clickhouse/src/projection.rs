@@ -157,11 +157,9 @@ fn levels_json(levels: &[deribit_types::BookLevel]) -> String {
 
 fn channel_name(key: &SubscriptionKey) -> &'static str {
     match &key.channel {
-        FeedChannel::AllMids { .. } => "allMids",
-        FeedChannel::AllDexsAssetCtxs => "allDexsAssetCtxs",
-        FeedChannel::ActiveAssetCtx => "activeAssetCtx",
-        FeedChannel::L2Book => "l2Book",
+        FeedChannel::Book => "book",
         FeedChannel::Trades => "trades",
+        FeedChannel::Ticker => "ticker",
     }
 }
 
@@ -194,8 +192,9 @@ fn trade_side_name(side: TradeSide) -> &'static str {
 mod tests {
     use super::*;
     use deribit_types::{
-        AssetContextData, AssetCtxUpdate, FixedPoint, Heartbeat, L2BookSnapshot, MarketKey,
-        MidsUpdate, Price, Quantity, SubscriptionStatus, Trade, WsStatus,
+        AssetContextData, AssetCtxUpdate, FeedChannel, FixedPoint, Heartbeat, L2BookSnapshot,
+        MarketKey, MidsUpdate, Price, Quantity, QuoteCurrency, SubscriptionAckStatus,
+        SubscriptionKey, SubscriptionStatus, Trade, TradeSide, WsConnectionStatus, WsStatus,
     };
 
     fn record(payload: FeedEvent) -> JournalRecord<FeedEvent> {
@@ -215,7 +214,7 @@ mod tests {
     #[test]
     fn projects_mid_with_display_key_and_decimal_string() {
         let rows = project_event(&record(FeedEvent::Mids(MidsUpdate {
-            market: MarketKey::hip3_perp("dex", "COIN"),
+            market: MarketKey::future("BTC-25SEP26", QuoteCurrency::Usd),
             mid: Price::new(12345, 2),
             exchange_ts_ms: Some(90),
             received_at_ms: 100,
@@ -224,7 +223,7 @@ mod tests {
         assert_eq!(rows[0].table, "mids");
         let value = object(&rows[0]);
         assert_eq!(value["event_id"], "event:test");
-        assert_eq!(value["instrument_key"], "perp:dex:COIN");
+        assert_eq!(value["instrument_key"], "future:BTC-25SEP26");
         assert_eq!(value["mid"], "123.45");
         assert_eq!(value["exchange_ts_ms"], 90);
     }
@@ -232,7 +231,7 @@ mod tests {
     #[test]
     fn projects_context_optionals_as_null() {
         let rows = project_event(&record(FeedEvent::AssetCtx(AssetCtxUpdate {
-            market: MarketKey::hype_perp(),
+            market: MarketKey::btc_perpetual(),
             context: AssetContextData {
                 mark_price: Some(FixedPoint::new(10735, 2)),
                 oracle_price: None,
@@ -251,7 +250,7 @@ mod tests {
     #[test]
     fn projects_each_trade_and_preserves_trade_optionals() {
         let rows = project_event(&record(FeedEvent::Trades(deribit_types::TradeBatch {
-            market: MarketKey::hype_perp(),
+            market: MarketKey::btc_perpetual(),
             trades: vec![
                 Trade {
                     trade_id: None,
@@ -282,7 +281,7 @@ mod tests {
     #[test]
     fn projects_empty_book_and_status_channels_without_panics() {
         let rows = project_event(&record(FeedEvent::L2BookSnapshot(L2BookSnapshot {
-            market: MarketKey::hype_perp(),
+            market: MarketKey::btc_perpetual(),
             bids: Vec::new(),
             asks: Vec::new(),
             sequence: None,
@@ -295,14 +294,14 @@ mod tests {
         assert_eq!(value["asks_json"], "[]");
 
         let status = FeedEvent::SubscriptionStatus(SubscriptionStatus {
-            key: SubscriptionKey::global(FeedChannel::AllMids { dex: None }),
+            key: SubscriptionKey::market(MarketKey::btc_perpetual(), FeedChannel::Book),
             status: SubscriptionAckStatus::Rejected,
             received_at_ms: 100,
             detail: None,
         });
         let status_value = object(&project_event(&record(status), "event:test")[0]);
-        assert_eq!(status_value["instrument_key"], "");
-        assert_eq!(status_value["channel"], "allMids");
+        assert_eq!(status_value["instrument_key"], "future:BTC-PERPETUAL");
+        assert_eq!(status_value["channel"], "book");
         assert_eq!(status_value["detail"], "");
 
         let ws_value = object(

@@ -1,15 +1,15 @@
 use deribit_feed::{ApplyResult, FeedCore};
 use deribit_types::{
     BookLevel, FeedEvent, L2BookDiff, L2BookSnapshot, MarketKey, MetadataSymbol, MidsUpdate,
-    Price, Quantity, RegistrySnapshot, SymbolRegistry, Trade, TradeBatch, TradeSide,
+    Price, Quantity, QuoteCurrency, RegistrySnapshot, SymbolRegistry, Trade, TradeBatch,
+    TradeSide,
 };
 
 fn fixture_snapshot() -> RegistrySnapshot {
     SymbolRegistry::complete_universe([
-        MetadataSymbol::primary_perp("HYPE", 159, 2),
-        MetadataSymbol::hype_spot(107, 2),
-        MetadataSymbol::hip3_perp("xyz", "TSLA", 1, 0, 2),
-        MetadataSymbol::hip3_perp("otherdex", "COIN", 2, 0, 2),
+        MetadataSymbol::future("BTC-PERPETUAL", QuoteCurrency::Usd, 210838, 0, 2),
+        MetadataSymbol::spot("BTC_USDC", QuoteCurrency::Usdc, 1001, 4, 2),
+        MetadataSymbol::future("BTC-25SEP26", QuoteCurrency::Usd, 123, 0, 2),
     ])
     .expect("fixture registry must be complete")
     .snapshot()
@@ -43,7 +43,7 @@ fn seed_book(core: &mut FeedCore, market: &MarketKey, sequence: u64) {
 #[test]
 fn known_mids_update_is_retrievable() {
     let mut core = core();
-    let market = MarketKey::hype_perp();
+    let market = MarketKey::btc_perpetual();
     let mid = Price::new(123_456, 2);
 
     let result = core
@@ -63,7 +63,7 @@ fn known_mids_update_is_retrievable() {
 #[test]
 fn full_l2_snapshot_establishes_sequence_state() {
     let mut core = core();
-    let market = MarketKey::hype_perp();
+    let market = MarketKey::btc_perpetual();
 
     seed_book(&mut core, &market, 42);
 
@@ -79,7 +79,7 @@ fn full_l2_snapshot_establishes_sequence_state() {
 #[test]
 fn matching_l2_diff_updates_the_snapshot_book() {
     let mut core = core();
-    let market = MarketKey::hype_perp();
+    let market = MarketKey::btc_perpetual();
     seed_book(&mut core, &market, 42);
 
     let result = core
@@ -105,7 +105,7 @@ fn matching_l2_diff_updates_the_snapshot_book() {
 #[test]
 fn mismatched_l2_base_sequence_marks_book_stale_and_requires_recovery() {
     let mut core = core();
-    let market = MarketKey::hype_perp();
+    let market = MarketKey::btc_perpetual();
     seed_book(&mut core, &market, 42);
 
     let result = core
@@ -144,7 +144,7 @@ fn mismatched_l2_base_sequence_marks_book_stale_and_requires_recovery() {
 #[test]
 fn unknown_market_is_ignored_and_counted_in_health() {
     let mut core = core();
-    let market = MarketKey::primary_perp("UNKNOWN");
+    let market = MarketKey::future("UNKNOWN", QuoteCurrency::Usd);
 
     let result = core
         .apply(FeedEvent::Mids(MidsUpdate {
@@ -155,7 +155,12 @@ fn unknown_market_is_ignored_and_counted_in_health() {
         }))
         .expect("unknown markets are accounted for without failing the core");
 
-    assert_eq!(result, ApplyResult::IgnoredUnknownMarket { market: market.clone() });
+    assert_eq!(
+        result,
+        ApplyResult::IgnoredUnknownMarket {
+            market: market.clone()
+        }
+    );
     assert_eq!(core.mid(&market), None);
     let health = core.health();
     assert_eq!(health.event_count, 1);
@@ -164,7 +169,7 @@ fn unknown_market_is_ignored_and_counted_in_health() {
 
 #[test]
 fn trades_are_bounded_by_configured_capacity() {
-    let market = MarketKey::hype_perp();
+    let market = MarketKey::btc_perpetual();
     let mut core = FeedCore::with_trade_capacity(fixture_snapshot(), 2)
         .expect("fixture registry must be accepted");
 

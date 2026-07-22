@@ -3,7 +3,7 @@ use deribit_journal::StreamId;
 use deribit_types::{
     AssetContextData, AssetCtxUpdate, FeedChannel, FeedEvent, Heartbeat, JournalRecord,
     L2BookDiff, L2BookSnapshot, MarketKey, MetadataSymbol, MidsUpdate, Price, Quantity,
-    RegistryDiff, RegistrySnapshot, SubscriptionAckStatus, SubscriptionKey, SubscriptionStatus,
+    RegistryDiff, RegistrySnapshot, QuoteCurrency, SubscriptionAckStatus, SubscriptionKey, SubscriptionStatus,
     SymbolRegistry, Trade, TradeBatch, TradeSide, WsConnectionStatus, WsStatus,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -272,14 +272,14 @@ fn write_frames(root: &Path, stream: StreamId, payloads: &[Vec<u8>]) {
 
 fn projection_records() -> Vec<JournalRecord<FeedEvent>> {
     let registry = SymbolRegistry::complete_universe([
-        MetadataSymbol::hype_perp(0, 2),
-        MetadataSymbol::hype_spot(107, 2),
+        MetadataSymbol::future("BTC-PERPETUAL", QuoteCurrency::Usd, 210838, 0, 2),
+        MetadataSymbol::spot("BTC_USDC", QuoteCurrency::Usdc, 1001, 4, 2),
     ])
     .expect("fixture registry");
     let mut records = event_records();
     records.extend([
         JournalRecord::from_event(FeedEvent::L2BookDiff(L2BookDiff {
-            market: MarketKey::hype_perp(),
+            market: MarketKey::btc_perpetual(),
             base_sequence: 1,
             sequence: 2,
             bids: Vec::new(),
@@ -359,7 +359,7 @@ async fn every_normalized_projection_has_raw_rows_and_event_id_joins() {
 
 fn mids_record() -> JournalRecord<FeedEvent> {
     JournalRecord::from_event(FeedEvent::Mids(MidsUpdate {
-        market: deribit_types::MarketKey::hype_perp(),
+        market: deribit_types::MarketKey::btc_perpetual(),
         mid: Price::new(10725, 2),
         exchange_ts_ms: Some(1_700_000_000_000),
         received_at_ms: 1_700_000_000_001,
@@ -369,13 +369,13 @@ fn event_records() -> Vec<JournalRecord<FeedEvent>> {
     vec![
         mids_record(),
         JournalRecord::from_event(FeedEvent::AssetCtx(AssetCtxUpdate {
-            market: MarketKey::hype_perp(),
+            market: MarketKey::btc_perpetual(),
             context: AssetContextData::default(),
             exchange_ts_ms: Some(1_700_000_000_010),
             received_at_ms: 1_700_000_000_011,
         })),
         JournalRecord::from_event(FeedEvent::Trades(TradeBatch {
-            market: MarketKey::hype_perp(),
+            market: MarketKey::btc_perpetual(),
             trades: vec![Trade {
                 trade_id: Some("trade-1".to_owned()),
                 price: Price::new(10725, 2),
@@ -387,7 +387,7 @@ fn event_records() -> Vec<JournalRecord<FeedEvent>> {
             received_at_ms: 1_700_000_000_021,
         })),
         JournalRecord::from_event(FeedEvent::L2BookSnapshot(L2BookSnapshot {
-            market: MarketKey::hype_perp(),
+            market: MarketKey::btc_perpetual(),
             bids: Vec::new(),
             asks: Vec::new(),
             sequence: Some(1),
@@ -395,7 +395,7 @@ fn event_records() -> Vec<JournalRecord<FeedEvent>> {
             received_at_ms: 1_700_000_000_031,
         })),
         JournalRecord::from_event(FeedEvent::SubscriptionStatus(SubscriptionStatus {
-            key: SubscriptionKey::global(FeedChannel::AllMids { dex: None }),
+            key: SubscriptionKey::market(MarketKey::btc_perpetual(), FeedChannel::Ticker),
             status: SubscriptionAckStatus::Subscribed,
             received_at_ms: 1_700_000_000_041,
             detail: None,
@@ -419,8 +419,8 @@ async fn writer_uses_url_json_each_row_and_shared_event_id_with_retry() {
         .await
         .expect("writer should initialize against HTTP mock");
     let registry = SymbolRegistry::complete_universe([
-        MetadataSymbol::hype_perp(0, 2),
-        MetadataSymbol::hype_spot(107, 2),
+        MetadataSymbol::future("BTC-PERPETUAL", QuoteCurrency::Usd, 210838, 0, 2),
+        MetadataSymbol::spot("BTC_USDC", QuoteCurrency::Usdc, 1001, 4, 2),
     ])
     .expect("fixture registry");
     writer
@@ -501,7 +501,7 @@ async fn writer_uses_url_json_each_row_and_shared_event_id_with_retry() {
     assert_eq!(raw_row["event_id"], typed_row["event_id"]);
     assert!(!raw_row["event_id"].as_str().expect("raw event id").is_empty());
     assert_eq!(raw_row["received_at_ms"], 1_700_000_000_001_u64);
-    assert_eq!(typed_row["instrument_key"], "perp:HYPE");
+    assert_eq!(typed_row["instrument_key"], "future:BTC-PERPETUAL");
     assert!(requests.iter().any(|request| request.status == 503));
 }
 

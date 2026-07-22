@@ -1,4 +1,4 @@
-use crate::decode::canonicalize_subscription;
+use crate::decode::{canonicalize_subscription, decode_deribit_channel};
 use crate::error::{SessionError, TransportError};
 use deribit_types::{FeedChannel, MarketKey, SymbolRegistry, SubscriptionKey, SubscriptionState};
 use serde::Deserialize;
@@ -57,6 +57,7 @@ struct SubscriptionResponse {
     #[serde(default)] success: Option<bool>,
     #[serde(default)] ok: Option<bool>,
     #[serde(default)] error: Option<Value>,
+    #[serde(default)] result: Option<Value>,
 }
 
 /// Desired and transport-acknowledged subscriptions for one websocket.
@@ -70,6 +71,7 @@ pub struct SubscriptionSession<T> {
     /// connection so a late server-side subscribe cannot leave stale state.
     removed_in_flight: BTreeSet<SubscriptionKey>,
     rejected: BTreeMap<SubscriptionKey, String>,
+    next_request_id: u64,
 }
 
 impl<T: SubscriptionTransport> SubscriptionSession<T> {
@@ -85,6 +87,7 @@ impl<T: SubscriptionTransport> SubscriptionSession<T> {
             in_flight_unsubscribe: BTreeSet::new(),
             removed_in_flight: BTreeSet::new(),
             rejected: BTreeMap::new(),
+            next_request_id: 1,
         }
     }
     pub fn transport(&self) -> &T { &self.transport }
@@ -127,10 +130,6 @@ impl<T: SubscriptionTransport> SubscriptionSession<T> {
         self.state.reconcile(registry);
         let desired = self.state.desired().clone();
 
-        // `SubscriptionState` only derives unsubscribe deltas from
-        // acknowledged keys. A request can be in flight before its
-        // acknowledgement arrives, so explicitly retain that identity for a
-        // compensating unsubscribe when metadata removes it.
         for key in previous_desired.difference(&desired) {
             if self.in_flight_subscribe.remove(key) {
                 self.removed_in_flight.insert(key.clone());
@@ -162,7 +161,6 @@ impl<T: SubscriptionTransport> SubscriptionSession<T> {
         Ok(report)
     }
 
-    /// Clear only ephemeral transport state; desired subscriptions survive.
     pub fn prepare_reconnect(&mut self) {
         self.state.on_disconnect();
         self.in_flight_subscribe.clear();
@@ -184,19 +182,34 @@ impl<T: SubscriptionTransport> SubscriptionSession<T> {
         self.state.reject(key);
     }
 
-    /// Handle one inbound frame; only an exact in-flight identity changes state.
     pub fn handle_message(&mut self, text: &str) -> Result<SessionEvent, SessionError> {
         let value: Value = serde_json::from_str(text)?;
-        if value.get("channel").and_then(Value::as_str) != Some("subscriptionResponse") { return Ok(SessionEvent::Ignored); }
+        if let Some(event) = self.handle_deribit_rpc(&value)? {
+            return Ok(event);
+        }
+        if value.get("channel").and_then(Value::as_str) != Some("subscriptionResponse") {
+            return Ok(SessionEvent::Ignored);
+        }
         let Some(data) = value.get("data") else { return Ok(SessionEvent::Ignored); };
         let response: SubscriptionResponse = serde_json::from_value(data.clone())?;
         let Some(method) = response.method.as_deref() else { return Ok(SessionEvent::Ignored); };
         let Some(subscription) = response.subscription.as_ref() else { return Ok(SessionEvent::Ignored); };
-        let Ok(subscription) = canonicalize_subscription(subscription.clone()) else { return Ok(SessionEvent::Ignored); };
-        let rejected = response.success == Some(false) || response.ok == Some(false) || response.status.as_deref().is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "error" | "rejected" | "failed"));
+        let Ok(subscription) = canonicalize_subscription(subscription.clone()) else {
+            return Ok(SessionEvent::Ignored);
+        };
+        let rejected = response.success == Some(false)
+            || response.ok == Some(false)
+            || response.status.as_deref().is_some_and(|s| {
+                matches!(s.to_ascii_lowercase().as_str(), "error" | "rejected" | "failed")
+            });
         let Some(key) = decode_subscription(&subscription) else { return Ok(SessionEvent::Ignored); };
         if rejected {
-            let reason = response.error.as_ref().map(value_reason).or_else(|| response.status.clone()).unwrap_or_else(|| "subscription rejected".to_owned());
+            let reason = response
+                .error
+                .as_ref()
+                .map(value_reason)
+                .or_else(|| response.status.clone())
+                .unwrap_or_else(|| "subscription rejected".to_owned());
             if method == "subscribe" {
                 if !self.in_flight_subscribe.contains(&key) { return Ok(SessionEvent::Ignored); }
                 self.in_flight_subscribe.remove(&key);
@@ -210,9 +223,33 @@ impl<T: SubscriptionTransport> SubscriptionSession<T> {
             }
             return Ok(SessionEvent::Ignored);
         }
+        self.apply_subscription_ack(method, key)
+    }
+    pub fn handle_subscription_response(&mut self, text: &str) -> Result<SessionEvent, SessionError> {
+        self.handle_message(text)
+    }
+
+    fn handle_deribit_rpc(&mut self, value: &Value) -> Result<Option<SessionEvent>, SessionError> {
+        let method = value.get("method").and_then(Value::as_str);
+        if method != Some("subscription") {
+            return Ok(None);
+        }
+        let params = value.get("params").and_then(Value::as_object);
+        let Some(channel) = params.and_then(|p| p.get("channel")).and_then(Value::as_str) else {
+            return Ok(None);
+        };
+        let Some(key) = decode_deribit_channel(channel) else {
+            return Ok(Some(SessionEvent::Ignored));
+        };
+        Ok(Some(self.apply_subscription_ack("subscribe", key)?))
+    }
+
+    fn apply_subscription_ack(&mut self, method: &str, key: SubscriptionKey) -> Result<SessionEvent, SessionError> {
         match method {
             "subscribe" => {
-                if !self.state.desired().contains(&key) || !self.in_flight_subscribe.contains(&key) { return Ok(SessionEvent::Ignored); }
+                if !self.state.desired().contains(&key) || !self.in_flight_subscribe.contains(&key) {
+                    return Ok(SessionEvent::Ignored);
+                }
                 self.in_flight_subscribe.remove(&key);
                 self.state.acknowledge(key.clone());
                 self.rejected.remove(&key);
@@ -228,12 +265,16 @@ impl<T: SubscriptionTransport> SubscriptionSession<T> {
             _ => Ok(SessionEvent::Ignored),
         }
     }
-    pub fn handle_subscription_response(&mut self, text: &str) -> Result<SessionEvent, SessionError> { self.handle_message(text) }
 
     fn send(&mut self, key: SubscriptionKey, subscribe: bool) -> Result<(), SessionError> {
-        let message = encode_request(&key, subscribe).map_err(|reason| SessionError::InvalidSubscription(key.clone(), reason))?;
+        let message = encode_request(&key, subscribe, &mut self.next_request_id)
+            .map_err(|reason| SessionError::InvalidSubscription(key.clone(), reason))?;
         self.transport.send_text(&message)?;
-        if subscribe { self.in_flight_subscribe.insert(key); } else { self.in_flight_unsubscribe.insert(key); }
+        if subscribe {
+            self.in_flight_subscribe.insert(key);
+        } else {
+            self.in_flight_unsubscribe.insert(key);
+        }
         Ok(())
     }
     fn prune_tracking(&mut self) {
@@ -249,102 +290,73 @@ impl<T: SubscriptionTransport> SubscriptionSession<T> {
 pub type WebSocketSession<T> = SubscriptionSession<T>;
 pub type Session<T> = SubscriptionSession<T>;
 
-fn encode_request(key: &SubscriptionKey, subscribe: bool) -> Result<String, String> {
-    let subscription = encode_subscription(key)?;
-    let method = if subscribe { "subscribe" } else { "unsubscribe" };
-    serde_json::to_string(&json!({ "method": method, "subscription": subscription })).map_err(|e| e.to_string())
+pub fn deribit_channel(key: &SubscriptionKey) -> Result<String, String> {
+    let market = key
+        .market
+        .as_ref()
+        .ok_or_else(|| "Deribit subscriptions require a market".to_owned())?;
+    market.validate().map_err(|e| e.to_string())?;
+    let name = &market.instrument_name;
+    Ok(match key.channel {
+        FeedChannel::Book => format!("book.{name}.none.10.100ms"),
+        FeedChannel::Trades => format!("trades.{name}.100ms"),
+        FeedChannel::Ticker => format!("ticker.{name}.100ms"),
+    })
 }
-pub fn encode_subscription_request(key: &SubscriptionKey) -> Result<String, SessionError> { encode_request(key, true).map_err(|reason| SessionError::InvalidSubscription(key.clone(), reason)) }
-pub fn encode_unsubscribe_request(key: &SubscriptionKey) -> Result<String, SessionError> { encode_request(key, false).map_err(|reason| SessionError::InvalidSubscription(key.clone(), reason)) }
 
-fn encode_subscription(key: &SubscriptionKey) -> Result<Value, String> {
-    match (&key.market, &key.channel) {
-        (None, FeedChannel::AllMids { dex }) => {
-            let mut value = json!({ "type": "allMids" });
-            if let Some(dex) = dex {
-                if dex.trim().is_empty() || dex.contains(':') { return Err("allMids DEX is malformed".to_owned()); }
-                value["dex"] = Value::String(dex.clone());
-            }
-            Ok(value)
-        }
-        (None, FeedChannel::AllDexsAssetCtxs) => Ok(json!({ "type": "allDexsAssetCtxs" })),
-        (Some(market), FeedChannel::ActiveAssetCtx) => {
-            market.validate().map_err(|e| e.to_string())?;
-            if !market.is_primary_perp() && !market.is_hip3() {
-                return Err("activeAssetCtx requires an active perpetual market".to_owned());
-            }
-            let coin = if market.is_hip3() { market.canonical_name() } else { market.coin.clone() };
-            Ok(json!({ "type": "activeAssetCtx", "coin": coin }))
-        }
-        (Some(market), FeedChannel::L2Book) | (Some(market), FeedChannel::Trades) => {
-            market.validate().map_err(|e| e.to_string())?;
-            let channel = if matches!(key.channel, FeedChannel::L2Book) { "l2Book" } else { "trades" };
-            let coin = if market.is_hip3() { market.canonical_name() } else { market.coin.clone() };
-            Ok(json!({ "type": channel, "coin": coin }))
-        }
-        _ => Err("market scope does not match channel".to_owned()),
-    }
+fn encode_request(key: &SubscriptionKey, subscribe: bool, next_id: &mut u64) -> Result<String, String> {
+    let channel = deribit_channel(key)?;
+    let method = if subscribe { "public/subscribe" } else { "public/unsubscribe" };
+    let id = *next_id;
+    *next_id += 1;
+    serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "method": method,
+        "params": { "channels": [channel] },
+        "id": id,
+    }))
+    .map_err(|e| e.to_string())
+}
+
+pub fn encode_subscription_request(key: &SubscriptionKey) -> Result<String, SessionError> {
+    let mut next_id = 1;
+    encode_request(key, true, &mut next_id)
+        .map_err(|reason| SessionError::InvalidSubscription(key.clone(), reason))
+}
+
+pub fn encode_unsubscribe_request(key: &SubscriptionKey) -> Result<String, SessionError> {
+    let mut next_id = 1;
+    encode_request(key, false, &mut next_id)
+        .map_err(|reason| SessionError::InvalidSubscription(key.clone(), reason))
 }
 
 fn decode_subscription(value: &Value) -> Option<SubscriptionKey> {
-    let object = value.as_object()?;
-    match object.get("type")?.as_str()? {
-        "allMids" => {
-            let dex = match object.get("dex") {
-                None => None,
-                Some(Value::String(value)) if !value.trim().is_empty() && !value.contains(':') => Some(value.clone()),
-                _ => return None,
-            };
-            if object.len() != if dex.is_some() { 2 } else { 1 } { return None; }
-            Some(SubscriptionKey::global(FeedChannel::AllMids { dex }))
-        }
-        "allDexsAssetCtxs" if object.len() == 1 => Some(SubscriptionKey::global(FeedChannel::AllDexsAssetCtxs)),
-        "activeAssetCtx" => decode_market(object, FeedChannel::ActiveAssetCtx),
-        "l2Book" => decode_market(object, FeedChannel::L2Book),
-        "trades" => decode_market(object, FeedChannel::Trades),
-        _ => None,
+    if let Some(channel) = value.as_str() {
+        return decode_deribit_channel(channel);
     }
+    value
+        .as_object()
+        .and_then(|object| object.get("channel"))
+        .and_then(Value::as_str)
+        .and_then(decode_deribit_channel)
 }
 
-fn decode_market(object: &serde_json::Map<String, Value>, channel: FeedChannel) -> Option<SubscriptionKey> {
-    if object.len() != 2 { return None; }
-    let coin = object.get("coin")?.as_str()?;
-    let market = decode_market_name(coin, matches!(channel, FeedChannel::ActiveAssetCtx))?;
-    Some(SubscriptionKey::market(market, channel))
+fn value_reason(value: &Value) -> String {
+    value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string())
 }
-
-/// Parse the canonical wire identity.  In particular, a HIP-3 market must
-/// always carry `dex:coin`; accepting a bare coin here would silently map a
-/// HIP-3 acknowledgement to the primary perp with the same symbol.
-fn decode_market_name(coin: &str, active_context: bool) -> Option<MarketKey> {
-    if coin.trim() != coin || coin.is_empty() || coin.chars().any(char::is_whitespace) { return None; }
-    let market = match coin.split_once(':') {
-        Some((dex, name)) if !dex.is_empty() && !name.is_empty() && !name.contains(':') => {
-            MarketKey::hip3_perp(dex.to_owned(), name.to_owned())
-        }
-        Some(_) => return None,
-        None if !active_context && coin.starts_with('@') => MarketKey::spot(coin.to_owned()),
-        None if !coin.starts_with('@') => MarketKey::primary_perp(coin.to_owned()),
-        None => return None,
-    };
-    if active_context && !market.is_primary_perp() && !market.is_hip3() { return None; }
-    market.validate().ok().filter(|_| market.canonical_name() == coin).map(|_| market)
-}
-
-fn value_reason(value: &Value) -> String { value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string()) }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deribit_types::MetadataSymbol;
+    use deribit_types::{MetadataSymbol, QuoteCurrency};
 
-    fn registry(include_hip3: bool) -> SymbolRegistry {
+    fn registry(include_extra: bool) -> SymbolRegistry {
         let mut symbols = vec![
-            MetadataSymbol::hype_perp(0, 2),
-            MetadataSymbol::spot("@107", 107, 2),
+            MetadataSymbol::future("BTC-PERPETUAL", QuoteCurrency::Usd, 210838, 0, 1),
+            MetadataSymbol::spot("BTC_USDC", QuoteCurrency::Usdc, 1001, 4, 2),
         ];
-        if include_hip3 {
-            symbols.push(MetadataSymbol::hip3_perp("test", "ABC", 1, 1, 2));
+        if include_extra {
+            symbols.push(MetadataSymbol::future("BTC-25SEP26", QuoteCurrency::Usd, 1, 0, 1));
         }
         SymbolRegistry::from_metadata(symbols).expect("valid test registry")
     }
@@ -353,7 +365,10 @@ mod tests {
     fn removed_in_flight_subscription_emits_compensating_unsubscribe() {
         let old = registry(true);
         let next = registry(false);
-        let key = SubscriptionKey::market(MarketKey::hip3_perp("test", "ABC"), FeedChannel::Trades);
+        let key = SubscriptionKey::market(
+            MarketKey::future("BTC-25SEP26", QuoteCurrency::Usd),
+            FeedChannel::Trades,
+        );
         let mut session = SubscriptionSession::from_registry(MockTransport::new(), &old);
 
         session.refresh().expect("initial requests");
@@ -365,28 +380,41 @@ mod tests {
             let Ok(message) = serde_json::from_str::<Value>(message) else {
                 return false;
             };
-            message == json!({
-                "method": "unsubscribe",
-                "subscription": {
-                    "type": "trades",
-                    "coin": "test:ABC",
-                },
-            })
+            message.get("method") == Some(&json!("public/unsubscribe"))
+                && message["params"]["channels"]
+                    == json!(["trades.BTC-25SEP26.100ms"])
         }));
     }
 
     #[test]
     fn rejected_subscription_can_be_retried_without_stale_in_flight_state() {
         let registry = registry(false);
-        let key = SubscriptionKey::global(FeedChannel::AllMids { dex: None });
+        let key = SubscriptionKey::market(MarketKey::btc_perpetual(), FeedChannel::Book);
         let mut session = SubscriptionSession::from_registry(MockTransport::new(), &registry);
         session.refresh().expect("initial requests");
 
-        let rejected = r#"{"channel":"subscriptionResponse","data":{"method":"subscribe","subscription":{"type":"allMids"},"success":false,"error":"temporarily unavailable"}}"#;
-        assert!(matches!(session.handle_message(rejected), Ok(SessionEvent::Rejected { key: ref rejected_key, .. }) if rejected_key == &key));
+        let rejected = r#"{"channel":"subscriptionResponse","data":{"method":"subscribe","subscription":"book.BTC-PERPETUAL.none.10.100ms","success":false,"error":"temporarily unavailable"}}"#;
+        assert!(matches!(
+            session.handle_message(rejected),
+            Ok(SessionEvent::Rejected { key: ref rejected_key, .. }) if rejected_key == &key
+        ));
         assert!(session.retry_rejected(&key));
         let report = session.refresh().expect("retry request");
         assert!(report.subscribed.contains(&key));
         assert!(session.pending_subscriptions().contains(&key));
+    }
+
+    #[test]
+    fn deribit_subscription_notification_is_acknowledged() {
+        let registry = registry(false);
+        let key = SubscriptionKey::market(MarketKey::btc_perpetual(), FeedChannel::Book);
+        let mut session = SubscriptionSession::from_registry(MockTransport::new(), &registry);
+        session.refresh().expect("initial requests");
+        let event = session
+            .handle_message(
+                r#"{"jsonrpc":"2.0","method":"subscription","params":{"channel":"book.BTC-PERPETUAL.none.10.100ms","data":{}}}"#,
+            )
+            .expect("handle subscription notification");
+        assert_eq!(event, SessionEvent::Acknowledged(key));
     }
 }
