@@ -2,12 +2,17 @@ use crate::{MarketKey, SymbolRegistry};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// Deribit public channels subscribed per active instrument.
+/// BTC DVOL indexes always subscribed alongside the instrument channels.
+pub const BTC_VOLATILITY_INDEXES: [&str; 2] = ["btc_usd", "btc_usdc"];
+
+/// Deribit public channels subscribed by the feed.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub enum FeedChannel {
     Book,
     Trades,
     Ticker,
+    /// Global `deribit_volatility_index.{index_name}` (no instrument market).
+    VolatilityIndex { index_name: String },
 }
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -176,6 +181,11 @@ fn desired_for_registry(registry: &SymbolRegistry) -> BTreeSet<SubscriptionKey> 
             symbol.key.clone(),
             FeedChannel::Ticker,
         ));
+    }
+    for index_name in BTC_VOLATILITY_INDEXES {
+        desired.insert(SubscriptionKey::global(FeedChannel::VolatilityIndex {
+            index_name: index_name.to_owned(),
+        }));
     }
     desired
 }

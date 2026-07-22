@@ -477,6 +477,11 @@ fn event_matches(event: &FeedEvent, subscriptions: &BTreeSet<SubscriptionKey>) -
         (Some(market), FeedChannel::Trades, FeedEvent::Trades(batch)) => market == &batch.market,
         (Some(market), FeedChannel::Ticker, FeedEvent::Mids(update)) => market == &update.market,
         (Some(market), FeedChannel::Ticker, FeedEvent::AssetCtx(update)) => market == &update.market,
+        (
+            None,
+            FeedChannel::VolatilityIndex { index_name },
+            FeedEvent::VolatilityIndex(update),
+        ) => index_name == &update.index_name,
         _ => false,
     })
 }

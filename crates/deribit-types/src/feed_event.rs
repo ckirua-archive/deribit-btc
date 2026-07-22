@@ -93,6 +93,14 @@ pub struct Heartbeat {
     pub exchange_ts_ms: Option<u64>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VolatilityIndexUpdate {
+    pub index_name: String,
+    pub volatility: Price,
+    pub exchange_ts_ms: Option<u64>,
+    pub received_at_ms: u64,
+}
+
 /// Normalized public event model. The serde tag gives named MessagePack variants.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
@@ -104,6 +112,7 @@ pub enum FeedEvent {
     L2BookSnapshot(L2BookSnapshot),
     L2BookDiff(L2BookDiff),
     Trades(TradeBatch),
+    VolatilityIndex(VolatilityIndexUpdate),
     SubscriptionStatus(SubscriptionStatus),
     WsStatus(WsStatus),
     Heartbeat(Heartbeat),
@@ -118,7 +127,11 @@ impl FeedEvent {
             Self::L2BookDiff(v) => Some(&v.market),
             Self::Trades(v) => Some(&v.market),
             Self::SubscriptionStatus(v) => v.key.market.as_ref(),
-            Self::SymbolsSnapshot { .. } | Self::SymbolsDiff { .. } | Self::WsStatus(_) | Self::Heartbeat(_) => None,
+            Self::SymbolsSnapshot { .. }
+            | Self::SymbolsDiff { .. }
+            | Self::VolatilityIndex(_)
+            | Self::WsStatus(_)
+            | Self::Heartbeat(_) => None,
         }
     }
     pub fn received_at_ms(&self) -> u64 {
@@ -129,6 +142,7 @@ impl FeedEvent {
             Self::L2BookSnapshot(v) => v.received_at_ms,
             Self::L2BookDiff(v) => v.received_at_ms,
             Self::Trades(v) => v.received_at_ms,
+            Self::VolatilityIndex(v) => v.received_at_ms,
             Self::SubscriptionStatus(v) => v.received_at_ms,
             Self::WsStatus(v) => v.received_at_ms,
             Self::Heartbeat(v) => v.received_at_ms,

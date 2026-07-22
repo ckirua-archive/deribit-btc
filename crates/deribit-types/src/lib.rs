@@ -18,7 +18,7 @@ pub use registry::{
     AssetContextData, MetadataSymbol, RegistryDiff, RegistryError, RegistrySnapshot, Symbol,
     SymbolChange, SymbolRegistry,
 };
-pub use subscription::{FeedChannel, SubscriptionKey, SubscriptionState};
+pub use subscription::{FeedChannel, SubscriptionKey, SubscriptionState, BTC_VOLATILITY_INDEXES};
 pub use universe::{
     accept_instrument, filter_instruments, AcceptedInstrument, DeribitInstrument, RejectReason,
 };
@@ -108,7 +108,7 @@ mod tests {
         let first = registry();
         let mut state = SubscriptionState::from_registry(&first);
         let initial = state.subscribe_delta();
-        assert_eq!(initial.len(), first.len() * 3);
+        assert_eq!(initial.len(), first.len() * 3 + BTC_VOLATILITY_INDEXES.len());
         assert!(initial.iter().any(|key| {
             key.channel == FeedChannel::Book
                 && key.market.as_ref() == Some(&MarketKey::btc_perpetual())
@@ -116,6 +116,18 @@ mod tests {
         assert!(initial
             .iter()
             .any(|key| key.channel == FeedChannel::Ticker));
+        assert!(initial.iter().any(|key| {
+            matches!(
+                &key.channel,
+                FeedChannel::VolatilityIndex { index_name } if index_name == "btc_usd"
+            ) && key.market.is_none()
+        }));
+        assert!(initial.iter().any(|key| {
+            matches!(
+                &key.channel,
+                FeedChannel::VolatilityIndex { index_name } if index_name == "btc_usdc"
+            )
+        }));
         state.mark_acknowledged(initial.clone());
         assert!(state.subscribe_delta().is_empty());
 

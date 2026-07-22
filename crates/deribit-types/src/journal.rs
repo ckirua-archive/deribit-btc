@@ -9,6 +9,7 @@ pub enum JournalSource {
     Contexts,
     Books,
     Trades,
+    VolatilityIndex,
     Status,
 }
 
@@ -20,6 +21,7 @@ impl JournalSource {
             Self::Contexts => "feed-contexts",
             Self::Books => "feed-books",
             Self::Trades => "feed-trades",
+            Self::VolatilityIndex => "feed-volatility",
             Self::Status => "feed-status",
         }
     }
@@ -31,6 +33,7 @@ impl JournalSource {
             FeedEvent::AssetCtx(_) => Self::Contexts,
             FeedEvent::L2BookSnapshot(_) | FeedEvent::L2BookDiff(_) => Self::Books,
             FeedEvent::Trades(_) => Self::Trades,
+            FeedEvent::VolatilityIndex(_) => Self::VolatilityIndex,
             FeedEvent::SubscriptionStatus(_) | FeedEvent::WsStatus(_) | FeedEvent::Heartbeat(_) => Self::Status,
         }
     }
@@ -61,8 +64,12 @@ impl JournalRecord<FeedEvent> {
             FeedEvent::L2BookSnapshot(v) => v.exchange_ts_ms,
             FeedEvent::L2BookDiff(v) => v.exchange_ts_ms,
             FeedEvent::Trades(v) => v.exchange_ts_ms,
+            FeedEvent::VolatilityIndex(v) => v.exchange_ts_ms,
             FeedEvent::Heartbeat(v) => v.exchange_ts_ms,
-            FeedEvent::SymbolsSnapshot { .. } | FeedEvent::SymbolsDiff { .. } | FeedEvent::SubscriptionStatus(_) | FeedEvent::WsStatus(_) => None,
+            FeedEvent::SymbolsSnapshot { .. }
+            | FeedEvent::SymbolsDiff { .. }
+            | FeedEvent::SubscriptionStatus(_)
+            | FeedEvent::WsStatus(_) => None,
         };
         Self::new(received_at_ms, exchange_ts_ms, JournalSource::for_event(&event), market, event)
     }

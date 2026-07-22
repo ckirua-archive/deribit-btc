@@ -8,11 +8,13 @@
 use deribit_feed_ws::{
     ActiveAssetCtxPayload, AllDexsAssetCtxsPayload, AllMidsPayload, AssetContext, DecodedFrame,
     DecodedPayload, DexAssetCtx, L2BookPayload, SubscriptionResponse, TradePayload, TradesPayload,
+    VolatilityIndexPayload,
 };
 use deribit_types::{
     AssetContextData, AssetCtxUpdate, BookLevel, FeedChannel, FeedEvent, FixedPoint, L2BookSnapshot,
     MarketKey, MarketKind, MidsUpdate, Price, Quantity, SubscriptionAckStatus, SubscriptionKey,
-    SubscriptionStatus, Symbol, SymbolRegistry, Trade, TradeBatch, TradeSide,
+    SubscriptionStatus, Symbol, SymbolRegistry, Trade, TradeBatch, TradeSide, VolatilityIndexUpdate,
+    BTC_VOLATILITY_INDEXES,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -110,6 +112,9 @@ pub fn normalize_payload(
         DecodedPayload::ActiveAssetCtx(value) => normalize_active_context(channel, *value, registry, received_at_ms),
         DecodedPayload::L2Book(value) => normalize_book(channel, value, registry, received_at_ms),
         DecodedPayload::Trades(value) => normalize_trades(channel, value, registry, received_at_ms),
+        DecodedPayload::VolatilityIndex(value) => {
+            normalize_volatility_index(channel, value, received_at_ms)
+        }
         DecodedPayload::Unknown(_) => Ok(vec![Normalized::Ignored(IgnoredUnknown {
             channel: channel.to_owned(),
             coin: None,
@@ -401,6 +406,32 @@ fn normalize_trades(
     }
     result.extend(ignored);
     Ok(result)
+}
+
+fn normalize_volatility_index(
+    channel: &str,
+    payload: VolatilityIndexPayload,
+    received_at_ms: u64,
+) -> NormalizationResult {
+    if !BTC_VOLATILITY_INDEXES
+        .iter()
+        .any(|name| *name == payload.index_name.as_str())
+    {
+        return Ok(vec![Normalized::Ignored(IgnoredUnknown {
+            channel: channel.to_owned(),
+            coin: Some(payload.index_name),
+            market: None,
+        })]);
+    }
+    let volatility = parse_fixed(channel, &payload.index_name, &payload.volatility, "volatility")?;
+    Ok(vec![Normalized::Event(FeedEvent::VolatilityIndex(
+        VolatilityIndexUpdate {
+            index_name: payload.index_name,
+            volatility,
+            exchange_ts_ms: payload.timestamp,
+            received_at_ms,
+        },
+    ))])
 }
 
 fn parse_side(side: Option<&str>) -> TradeSide {
