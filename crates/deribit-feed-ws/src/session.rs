@@ -230,18 +230,50 @@ impl<T: SubscriptionTransport> SubscriptionSession<T> {
     }
 
     fn handle_deribit_rpc(&mut self, value: &Value) -> Result<Option<SessionEvent>, SessionError> {
-        let method = value.get("method").and_then(Value::as_str);
-        if method != Some("subscription") {
-            return Ok(None);
+        // Live market-data notifications are not subscription acks.
+        if value.get("method").and_then(Value::as_str) == Some("subscription") {
+            return Ok(Some(SessionEvent::Ignored));
         }
-        let params = value.get("params").and_then(Value::as_object);
-        let Some(channel) = params.and_then(|p| p.get("channel")).and_then(Value::as_str) else {
+
+        if let Some(error) = value.get("error") {
+            let reason = value_reason(error);
+            // Best-effort: reject any single in-flight subscribe when the RPC id is unknown.
+            if let Some(key) = self.in_flight_subscribe.iter().next().cloned() {
+                self.in_flight_subscribe.remove(&key);
+                self.state.reject(key.clone());
+                self.rejected.insert(key.clone(), reason.clone());
+                return Ok(Some(SessionEvent::Rejected { key, reason }));
+            }
+            return Ok(Some(SessionEvent::Ignored));
+        }
+
+        let Some(result) = value.get("result") else {
             return Ok(None);
         };
-        let Some(key) = decode_deribit_channel(channel) else {
+        let channels: Vec<&str> = if let Some(array) = result.as_array() {
+            array.iter().filter_map(Value::as_str).collect()
+        } else if let Some(channel) = result.as_str() {
+            vec![channel]
+        } else {
             return Ok(Some(SessionEvent::Ignored));
         };
-        Ok(Some(self.apply_subscription_ack("subscribe", key)?))
+        if channels.is_empty() {
+            return Ok(Some(SessionEvent::Ignored));
+        }
+
+        let mut last = SessionEvent::Ignored;
+        for channel in channels {
+            let Some(key) = decode_deribit_channel(channel) else {
+                continue;
+            };
+            let method = if self.in_flight_unsubscribe.contains(&key) {
+                "unsubscribe"
+            } else {
+                "subscribe"
+            };
+            last = self.apply_subscription_ack(method, key)?;
+        }
+        Ok(Some(last))
     }
 
     fn apply_subscription_ack(&mut self, method: &str, key: SubscriptionKey) -> Result<SessionEvent, SessionError> {
@@ -405,16 +437,50 @@ mod tests {
     }
 
     #[test]
-    fn deribit_subscription_notification_is_acknowledged() {
+    fn deribit_subscription_result_is_acknowledged() {
         let registry = registry(false);
         let key = SubscriptionKey::market(MarketKey::btc_perpetual(), FeedChannel::Book);
         let mut session = SubscriptionSession::from_registry(MockTransport::new(), &registry);
         session.refresh().expect("initial requests");
         let event = session
             .handle_message(
-                r#"{"jsonrpc":"2.0","method":"subscription","params":{"channel":"book.BTC-PERPETUAL.none.10.100ms","data":{}}}"#,
+                r#"{"jsonrpc":"2.0","id":1,"result":["book.BTC-PERPETUAL.none.10.100ms"]}"#,
             )
-            .expect("handle subscription notification");
+            .expect("handle subscription result");
         assert_eq!(event, SessionEvent::Acknowledged(key));
+    }
+
+    #[test]
+    fn deribit_market_data_notification_is_ignored_by_session() {
+        let registry = registry(false);
+        let mut session = SubscriptionSession::from_registry(MockTransport::new(), &registry);
+        session.refresh().expect("initial requests");
+        let event = session
+            .handle_message(
+                r#"{"jsonrpc":"2.0","method":"subscription","params":{"channel":"book.BTC-PERPETUAL.none.10.100ms","data":{"bids":[]}}}"#,
+            )
+            .expect("handle market data");
+        assert_eq!(event, SessionEvent::Ignored);
+    }
+
+    #[test]
+    fn reconnect_replays_full_desired_set() {
+        let registry = registry(false);
+        let mut session = SubscriptionSession::from_registry(MockTransport::new(), &registry);
+        let initial = session.refresh().expect("initial");
+        assert!(!initial.subscribed.is_empty());
+        for key in initial.subscribed.clone() {
+            let channel = deribit_channel(&key).unwrap();
+            let msg = format!(r#"{{"jsonrpc":"2.0","id":1,"result":["{channel}"]}}"#);
+            let _ = session.handle_message(&msg).unwrap();
+        }
+        assert!(session.pending_subscriptions().is_empty());
+        session.prepare_reconnect();
+        assert_eq!(
+            session.pending_subscriptions().len(),
+            session.desired().len()
+        );
+        let replay = session.refresh().expect("replay");
+        assert_eq!(replay.subscribed.len(), session.desired().len());
     }
 }

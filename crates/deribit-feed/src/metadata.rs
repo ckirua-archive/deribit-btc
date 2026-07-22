@@ -1,38 +1,51 @@
+//! Deribit REST metadata discovery via `public/get_instruments`.
+
 use crate::error::MetadataError;
-use crate::http_body::{read_bounded_text, preview_error_body, DEFAULT_HTTP_ERROR_BODY_PREVIEW_BYTES};
+use crate::http_body::{
+    preview_error_body, read_bounded_text, DEFAULT_HTTP_ERROR_BODY_PREVIEW_BYTES,
+};
 use crate::security::http_max_response_bytes;
-use deribit_types::{MetadataSymbol, QuoteCurrency, SymbolRegistry};
-use serde_json::{json, Map, Value};
-use std::{collections::{BTreeMap, BTreeSet}, future::Future, pin::Pin, sync::Arc, time::Duration};
+use deribit_types::{DeribitInstrument, MetadataSymbol, SymbolRegistry};
+use serde_json::{json, Value};
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 const METADATA_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub type BoxInfoFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, MetadataError>> + Send + 'a>>;
+pub type BoxInfoFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Value, MetadataError>> + Send + 'a>>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InfoRequest {
-    PerpDexs,
-    PrimaryMetaAndAssetCtxs,
-    Hip3MetaAndAssetCtxs { dex: String },
-    SpotMetaAndAssetCtxs,
+    BtcFutures,
+    UsdcFutures,
+    BtcSpots,
 }
 
 impl InfoRequest {
     pub fn method(&self) -> &'static str {
+        "public/get_instruments"
+    }
+
+    pub fn currency(&self) -> &'static str {
         match self {
-            Self::PerpDexs => "perpDexs",
-            Self::PrimaryMetaAndAssetCtxs | Self::Hip3MetaAndAssetCtxs { .. } => "metaAndAssetCtxs",
-            Self::SpotMetaAndAssetCtxs => "spotMetaAndAssetCtxs",
+            Self::BtcFutures | Self::BtcSpots => "BTC",
+            Self::UsdcFutures => "USDC",
         }
     }
 
-    pub fn params(&self) -> Value {
+    pub fn kind(&self) -> &'static str {
         match self {
-            Self::PerpDexs => json!({ "type": "perpDexs" }),
-            Self::PrimaryMetaAndAssetCtxs => json!({ "type": "metaAndAssetCtxs" }),
-            Self::Hip3MetaAndAssetCtxs { dex } => json!({ "type": "metaAndAssetCtxs", "dex": dex }),
-            Self::SpotMetaAndAssetCtxs => json!({ "type": "spotMetaAndAssetCtxs" }),
+            Self::BtcFutures | Self::UsdcFutures => "future",
+            Self::BtcSpots => "spot",
         }
+    }
+
+    pub fn path_and_query(&self) -> String {
+        format!(
+            "/public/get_instruments?currency={}&kind={}&expired=false",
+            self.currency(),
+            self.kind()
+        )
     }
 }
 
@@ -41,7 +54,6 @@ pub trait InfoTransport: Send + Sync + 'static {
 }
 
 #[derive(Clone)]
-/// Temporary REST client shell (venue request shapes still HL stubs until feat/ws-metadata).
 pub struct DeribitRestClient {
     base_url: Arc<str>,
     client: reqwest::Client,
@@ -50,31 +62,48 @@ pub struct DeribitRestClient {
 impl DeribitRestClient {
     pub fn new(base_url: impl Into<String>) -> Result<Self, MetadataError> {
         let base_url = base_url.into();
-        let parsed = reqwest::Url::parse(&base_url).map_err(|e| MetadataError::InvalidBaseUrl(e.to_string()))?;
+        let parsed = reqwest::Url::parse(&base_url)
+            .map_err(|e| MetadataError::InvalidBaseUrl(e.to_string()))?;
         if parsed.scheme() != "http" && parsed.scheme() != "https" {
-            return Err(MetadataError::InvalidBaseUrl("URL must use HTTP or HTTPS".into()));
+            return Err(MetadataError::InvalidBaseUrl(
+                "URL must use HTTP or HTTPS".into(),
+            ));
         }
         let client = reqwest::Client::builder()
             .timeout(METADATA_HTTP_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| MetadataError::Transport(e.to_string()))?;
-        Ok(Self { base_url: Arc::from(base_url), client })
+        Ok(Self {
+            base_url: Arc::from(base_url.trim_end_matches('/')),
+            client,
+        })
     }
 
-    pub fn with_client(base_url: impl Into<String>, client: reqwest::Client) -> Result<Self, MetadataError> {
+    pub fn with_client(
+        base_url: impl Into<String>,
+        client: reqwest::Client,
+    ) -> Result<Self, MetadataError> {
         let mut result = Self::new(base_url)?;
         result.client = client;
         Ok(result)
     }
 
-    pub fn base_url(&self) -> &str { &self.base_url }
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
 }
 
 impl InfoTransport for DeribitRestClient {
     fn request<'a>(&'a self, request: InfoRequest) -> BoxInfoFuture<'a> {
         Box::pin(async move {
-            let response = self.client.post(self.base_url.as_ref()).timeout(METADATA_HTTP_TIMEOUT).json(&request.params()).send().await
+            let url = format!("{}{}", self.base_url.as_ref(), request.path_and_query());
+            let response = self
+                .client
+                .get(&url)
+                .timeout(METADATA_HTTP_TIMEOUT)
+                .send()
+                .await
                 .map_err(|e| MetadataError::Transport(e.to_string()))?;
             let status = response.status();
             let body = read_bounded_text(response, http_max_response_bytes())
@@ -86,43 +115,49 @@ impl InfoTransport for DeribitRestClient {
                     body: preview_error_body(&body, DEFAULT_HTTP_ERROR_BODY_PREVIEW_BYTES),
                 });
             }
-            serde_json::from_str(&body).map_err(|e| MetadataError::Json { context: request.method().into(), source: e })
+            serde_json::from_str(&body).map_err(|e| MetadataError::Json {
+                context: request.method().into(),
+                source: e,
+            })
         })
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct MetadataFixtures {
-    pub perp_dexs: Value,
-    pub primary_meta_and_asset_ctxs: Value,
-    pub hip3_meta_and_asset_ctxs: BTreeMap<String, Value>,
-    pub spot_meta_and_asset_ctxs: Value,
+    pub btc_futures: Value,
+    pub usdc_futures: Value,
+    pub btc_spots: Value,
 }
 
 impl MetadataFixtures {
-    pub fn new(perp_dexs: Value, primary_meta_and_asset_ctxs: Value, spot_meta_and_asset_ctxs: Value) -> Self {
-        Self { perp_dexs, primary_meta_and_asset_ctxs, hip3_meta_and_asset_ctxs: BTreeMap::new(), spot_meta_and_asset_ctxs }
+    pub fn new(btc_futures: Value, usdc_futures: Value, btc_spots: Value) -> Self {
+        Self {
+            btc_futures,
+            usdc_futures,
+            btc_spots,
+        }
     }
 
-    pub fn with_hip3(mut self, dex: impl Into<String>, value: Value) -> Self {
-        self.hip3_meta_and_asset_ctxs.insert(dex.into(), value);
-        self
+    pub fn transport(self) -> FixtureTransport {
+        FixtureTransport {
+            fixtures: Arc::new(self),
+        }
     }
-
-    pub fn transport(self) -> FixtureTransport { FixtureTransport { fixtures: Arc::new(self) } }
 }
 
 #[derive(Clone)]
-pub struct FixtureTransport { fixtures: Arc<MetadataFixtures> }
+pub struct FixtureTransport {
+    fixtures: Arc<MetadataFixtures>,
+}
 
 impl InfoTransport for FixtureTransport {
     fn request<'a>(&'a self, request: InfoRequest) -> BoxInfoFuture<'a> {
         Box::pin(async move {
             let value = match request {
-                InfoRequest::PerpDexs => self.fixtures.perp_dexs.clone(),
-                InfoRequest::PrimaryMetaAndAssetCtxs => self.fixtures.primary_meta_and_asset_ctxs.clone(),
-                InfoRequest::Hip3MetaAndAssetCtxs { dex } => self.fixtures.hip3_meta_and_asset_ctxs.get(&dex).cloned().ok_or_else(|| MetadataError::MissingResponse(format!("HIP-3 DEX {dex}")))?,
-                InfoRequest::SpotMetaAndAssetCtxs => self.fixtures.spot_meta_and_asset_ctxs.clone(),
+                InfoRequest::BtcFutures => self.fixtures.btc_futures.clone(),
+                InfoRequest::UsdcFutures => self.fixtures.usdc_futures.clone(),
+                InfoRequest::BtcSpots => self.fixtures.btc_spots.clone(),
             };
             Ok(value)
         })
@@ -131,10 +166,9 @@ impl InfoTransport for FixtureTransport {
 
 #[derive(Clone, Debug)]
 pub struct MetadataSource {
-    pub perp_dexs: Value,
-    pub primary_meta_and_asset_ctxs: Value,
-    pub hip3_meta_and_asset_ctxs: BTreeMap<String, Value>,
-    pub spot_meta_and_asset_ctxs: Value,
+    pub btc_futures: Value,
+    pub usdc_futures: Value,
+    pub btc_spots: Value,
 }
 
 #[derive(Clone, Debug)]
@@ -145,246 +179,194 @@ pub struct MetadataSnapshot {
     pub source: MetadataSource,
 }
 
-pub struct MetadataDiscovery<T> { transport: T }
+pub struct MetadataDiscovery<T> {
+    transport: T,
+}
 
 impl MetadataDiscovery<DeribitRestClient> {
-    pub fn new(base_url: impl Into<String>) -> Result<Self, MetadataError> { Ok(Self { transport: DeribitRestClient::new(base_url)? }) }
-    pub fn with_client(base_url: impl Into<String>, client: reqwest::Client) -> Result<Self, MetadataError> { Ok(Self { transport: DeribitRestClient::with_client(base_url, client)? }) }
+    pub fn new(base_url: impl Into<String>) -> Result<Self, MetadataError> {
+        Ok(Self {
+            transport: DeribitRestClient::new(base_url)?,
+        })
+    }
+    pub fn with_client(
+        base_url: impl Into<String>,
+        client: reqwest::Client,
+    ) -> Result<Self, MetadataError> {
+        Ok(Self {
+            transport: DeribitRestClient::with_client(base_url, client)?,
+        })
+    }
 }
 
 impl MetadataDiscovery<FixtureTransport> {
-    pub fn from_fixtures(fixtures: MetadataFixtures) -> Self { Self { transport: fixtures.transport() } }
+    pub fn from_fixtures(fixtures: MetadataFixtures) -> Self {
+        Self {
+            transport: fixtures.transport(),
+        }
+    }
 }
 
 pub type MetadataClient<T> = MetadataDiscovery<T>;
 
 impl<T: InfoTransport> MetadataDiscovery<T> {
-    pub fn from_transport(transport: T) -> Self { Self { transport } }
+    pub fn from_transport(transport: T) -> Self {
+        Self { transport }
+    }
 
     pub async fn discover(&self) -> Result<MetadataSnapshot, MetadataError> {
-        let perp_dexs_value = self.transport.request(InfoRequest::PerpDexs).await?;
-        let dexes = parse_perp_dexes(&perp_dexs_value)?;
-        let primary_value = self.transport.request(InfoRequest::PrimaryMetaAndAssetCtxs).await?;
-        let spot_value = self.transport.request(InfoRequest::SpotMetaAndAssetCtxs).await?;
-        let primary_database_symbols = parse_primary_meta_universe(&primary_value)?;
-        let mut symbols = narrow_primary_symbols(&primary_database_symbols)?;
-        let spot_database_symbols = parse_spot_universe(&spot_value)?;
-        symbols.extend(parse_hype_spot(&spot_value)?);
-        let mut database_symbols = primary_database_symbols;
-        database_symbols.extend(spot_database_symbols);
-        let mut hip3_values = BTreeMap::new();
-        for dex in &dexes {
-            let value = self.transport.request(InfoRequest::Hip3MetaAndAssetCtxs { dex: dex.name.clone() }).await?;
-            let hip3_symbols = parse_hip3_meta(&value, &dex.name, dex.index)?;
-            symbols.extend(hip3_symbols.clone());
-            database_symbols.extend(hip3_symbols);
-            hip3_values.insert(dex.name.clone(), value);
+        let btc_futures = self.transport.request(InfoRequest::BtcFutures).await?;
+        let usdc_futures = self.transport.request(InfoRequest::UsdcFutures).await?;
+        let btc_spots = self.transport.request(InfoRequest::BtcSpots).await?;
+
+        let mut instruments = Vec::new();
+        instruments.extend(parse_instruments_result(&btc_futures, "BTC futures")?);
+        instruments.extend(parse_instruments_result(&usdc_futures, "USDC futures")?);
+        instruments.extend(parse_instruments_result(&btc_spots, "BTC spots")?);
+
+        if instruments.is_empty() {
+            return Err(MetadataError::IncompleteSnapshot(
+                "get_instruments returned no rows".into(),
+            ));
         }
-        validate_database_symbols(&database_symbols)?;
-        if symbols.is_empty() { return Err(MetadataError::IncompleteSnapshot("metadata contained no supported symbols".into())); }
-        let registry = SymbolRegistry::complete_universe(symbols.clone()).map_err(MetadataError::Registry)?;
-        Ok(MetadataSnapshot { registry, symbols, database_symbols, source: MetadataSource { perp_dexs: perp_dexs_value, primary_meta_and_asset_ctxs: primary_value, hip3_meta_and_asset_ctxs: hip3_values, spot_meta_and_asset_ctxs: spot_value } })
-    }
-}
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PerpDex { pub name: String, pub index: u32 }
-
-pub fn parse_perp_dexes(_value: &Value) -> Result<Vec<PerpDex>, MetadataError> {
-    Ok(Vec::new())
-}
- 
-pub fn parse_primary_meta(value: &Value) -> Result<Vec<MetadataSymbol>, MetadataError> {
-    let all = parse_primary_meta_universe(value)?;
-    narrow_primary_symbols(&all)
-}
-
-fn parse_primary_meta_universe(value: &Value) -> Result<Vec<MetadataSymbol>, MetadataError> {
-    let universe = parse_meta_universe(value, "primary metaAndAssetCtxs")?;
-    let mut result = Vec::new();
-    for (index, item) in universe.iter().enumerate() {
-        let object = item.as_object().ok_or_else(|| MetadataError::Malformed(format!("primary universe[{index}] must be an object")))?;
-        let coin = string_field(object, &["name", "coin"])?;
-        if coin.trim().is_empty() { return Err(MetadataError::Malformed(format!("primary universe[{index}] has empty coin"))); }
-        let size = decimals(object, &["szDecimals", "sizeDecimals"])?;
-        let instrument_name = if coin == "HYPE" {
-            "BTC-PERPETUAL".to_owned()
-        } else {
-            coin.clone()
-        };
-        let quote = if instrument_name.contains("USDC") {
-            QuoteCurrency::Usdc
-        } else {
-            QuoteCurrency::Usd
-        };
-        let instrument_id = 210_838_u32.saturating_add(index as u32);
-        result.push(MetadataSymbol {
-            key: deribit_types::MarketKey::future(instrument_name, quote),
-            instrument_id: Some(instrument_id),
-            size_decimals: Some(size),
-            price_decimals: optional_decimals(object, &["pxDecimals", "priceDecimals"])?,
-            tradeable: tradeable(object),
-            delisted: delisted(object),
-        });
-    }
-    if result.is_empty() { return Err(MetadataError::IncompleteSnapshot("primary metadata is empty".into())); }
-    Ok(result)
-}
-
-fn narrow_primary_symbols(all: &[MetadataSymbol]) -> Result<Vec<MetadataSymbol>, MetadataError> {
-    let result = all
-        .iter()
-        .filter(|entry| entry.key.instrument_name == "BTC-PERPETUAL")
-        .cloned()
-        .collect::<Vec<_>>();
-    if !result.iter().any(|entry| !entry.delisted) {
-        return Err(MetadataError::IncompleteSnapshot(
-            "primary metadata lacks a non-delisted BTC-PERPETUAL".into(),
-        ));
-    }
-    Ok(result)
-}
- 
-pub fn parse_hip3_meta(_value: &Value, _dex: &str, _dex_index: u32) -> Result<Vec<MetadataSymbol>, MetadataError> {
-    Ok(Vec::new())
-}
-
-fn normalize_hip3_coin(raw_coin: &str, dex: &str, index: usize) -> Result<String, MetadataError> {
-    if raw_coin.trim().is_empty() {
-        return Err(MetadataError::Malformed(format!("HIP-3 {dex} universe[{index}] has empty coin")));
-    }
-    let mut parts = raw_coin.split(':');
-    let first = parts.next().unwrap_or_default();
-    let second = parts.next();
-    if parts.next().is_some() {
-        return Err(MetadataError::Malformed(format!("HIP-3 {dex} universe[{index}] coin {raw_coin:?} has multiple DEX separators")));
-    }
-    match second {
-        None => Ok(first.to_owned()),
-        Some(coin) if first.trim().is_empty() || coin.trim().is_empty() => {
-            Err(MetadataError::Malformed(format!("HIP-3 {dex} universe[{index}] coin {raw_coin:?} has an empty DEX or coin component")))
+        let registry = SymbolRegistry::from_instruments(instruments.clone())
+            .map_err(MetadataError::Registry)?;
+        if registry.is_empty() {
+            return Err(MetadataError::IncompleteSnapshot(
+                "filtered metadata contained no supported BTC non-option symbols".into(),
+            ));
         }
-        Some(_coin) if first != dex => {
-            Err(MetadataError::Malformed(format!("HIP-3 {dex} universe[{index}] coin {raw_coin:?} has DEX prefix {first:?}, expected {dex:?}")))
-        }
-        Some(coin) => Ok(coin.to_owned()),
-    }
-}
- 
-struct ParsedSpot {
-    base_token: u32,
-    quote_token: u32,
-    symbol: MetadataSymbol,
-}
 
-fn parse_spot_universe_entries(value: &Value) -> Result<Vec<ParsedSpot>, MetadataError> {
-    let root = value.as_array().ok_or_else(|| MetadataError::Malformed("spotMetaAndAssetCtxs must be an array".into()))?;
-    if root.len() < 2 { return Err(MetadataError::Malformed("spotMetaAndAssetCtxs must contain metadata and contexts".into())); }
-    let contexts = root[1].as_array().ok_or_else(|| MetadataError::Malformed("spot contexts must be an array".into()))?;
-    let metadata = root[0].as_object().ok_or_else(|| MetadataError::Malformed("spot metadata must be an object".into()))?;
-    let tokens = metadata.get("tokens").and_then(Value::as_array).ok_or_else(|| MetadataError::Malformed("spot metadata tokens must be an array".into()))?;
-    let universes = metadata.get("universe").and_then(Value::as_array).ok_or_else(|| MetadataError::Malformed("spot metadata universe must be an array".into()))?;
-    if contexts.is_empty() { return Err(MetadataError::IncompleteSnapshot("spot contexts are empty".into())); }
-    let mut token_ids = BTreeMap::<u32, String>::new();
-    let mut token_objects = BTreeMap::<u32, &Map<String, Value>>::new();
-    for (pos, token) in tokens.iter().enumerate() {
-        let object = token.as_object().ok_or_else(|| MetadataError::Malformed(format!("spot token[{pos}] must be an object")))?;
-        let index = number_field(object, &["index", "tokenIndex"])?;
-        let name = string_field(object, &["name", "coin"])?;
-        if name.trim().is_empty() { return Err(MetadataError::Malformed(format!("spot token[{pos}] has empty name"))); }
-        if token_ids.insert(index, name).is_some() || token_objects.insert(index, object).is_some() {
-            return Err(MetadataError::Malformed(format!("duplicate spot token index {index}")));
-        }
-    }
-    let mut seen_universe_indices = BTreeSet::new();
-    let mut result = Vec::with_capacity(universes.len());
-    for (pos, universe) in universes.iter().enumerate() {
-        let object = universe.as_object().ok_or_else(|| MetadataError::Malformed(format!("spot universe[{pos}] must be an object")))?;
-        let token_pair = object.get("tokens").and_then(Value::as_array).ok_or_else(|| MetadataError::Malformed(format!("spot universe[{pos}] tokens must be an array")))?;
-        if token_pair.len() != 2 { return Err(MetadataError::Malformed(format!("spot universe[{pos}] tokens must contain exactly two indexes"))); }
-        let base = number_value(&token_pair[0]).ok_or_else(|| MetadataError::Malformed(format!("spot universe[{pos}] has invalid base token index")))?;
-        let quote = number_value(&token_pair[1]).ok_or_else(|| MetadataError::Malformed(format!("spot universe[{pos}] has invalid quote token index")))?;
-        if base == 150 && quote == 0 {
-            let base_name = token_ids.get(&base).ok_or_else(|| MetadataError::Malformed("HYPE token index 150 is absent from spot tokens".into()))?;
-            if base_name != "HYPE" {
-                return Err(MetadataError::Malformed(format!("spot token 150 is named {base_name}, not HYPE")));
-            }
-        }
-        let base_object = token_objects.get(&base).ok_or_else(|| MetadataError::Malformed(format!("spot universe[{pos}] references unknown base token {base}")))?;
-        token_objects.get(&quote).ok_or_else(|| MetadataError::Malformed(format!("spot universe[{pos}] references unknown quote token {quote}")))?;
-        let universe_index = number_field(object, &["index", "universeIndex"])?;
-        if !seen_universe_indices.insert(universe_index) { return Err(MetadataError::Malformed(format!("duplicate spot universe index {universe_index}"))); }
-        let size_decimals = match object.get("szDecimals").or_else(|| object.get("sizeDecimals")) {
-            Some(value) => number_value(value).ok_or_else(|| MetadataError::Malformed(format!("spot universe[{pos}] size decimals are not numeric")))?
-                .try_into().map_err(|_| MetadataError::Malformed(format!("spot universe[{pos}] size decimals exceed u8")))?,
-            None => optional_decimals(base_object, &["szDecimals", "sizeDecimals"])?
-                .ok_or_else(|| MetadataError::Malformed(format!("spot universe[{pos}] size decimals are missing")))?,
-        };
-        result.push(ParsedSpot {
-            base_token: base,
-            quote_token: quote,
-            symbol: MetadataSymbol {
-                key: deribit_types::MarketKey::spot(
-                    format!("BTC_{}", token_ids.get(&quote).cloned().unwrap_or_else(|| "USDC".to_owned())),
-                    QuoteCurrency::Usdc,
-                ),
-                instrument_id: Some(universe_index.saturating_add(1000)),
-                size_decimals: Some(size_decimals),
-                price_decimals: optional_decimals(object, &["pxDecimals", "priceDecimals"])?,
-                tradeable: tradeable(object),
-                delisted: delisted(object),
+        let symbols: Vec<MetadataSymbol> = registry
+            .symbols()
+            .iter()
+            .map(|symbol| MetadataSymbol {
+                key: symbol.key.clone(),
+                instrument_id: Some(symbol.instrument_id),
+                size_decimals: Some(symbol.size_decimals),
+                price_decimals: symbol.price_decimals,
+                tradeable: symbol.tradeable,
+                delisted: symbol.delisted,
+            })
+            .collect();
+
+        Ok(MetadataSnapshot {
+            registry,
+            database_symbols: symbols.clone(),
+            symbols,
+            source: MetadataSource {
+                btc_futures,
+                usdc_futures,
+                btc_spots,
             },
-        });
+        })
     }
-    Ok(result)
 }
 
-fn parse_spot_universe(value: &Value) -> Result<Vec<MetadataSymbol>, MetadataError> {
-    Ok(parse_spot_universe_entries(value)?.into_iter().map(|entry| entry.symbol).collect())
-}
-
-pub fn parse_hype_spot(value: &Value) -> Result<Vec<MetadataSymbol>, MetadataError> {
-    if let Ok(entries) = parse_spot_universe_entries(value) {
-        if let Some(entry) = entries
-            .into_iter()
-            .find(|entry| entry.base_token == 150 && entry.quote_token == 0)
-        {
-            return Ok(vec![entry.symbol]);
-        }
+/// Parse a Deribit JSON-RPC `get_instruments` response body into instrument rows.
+pub fn parse_instruments_result(
+    value: &Value,
+    context: &str,
+) -> Result<Vec<DeribitInstrument>, MetadataError> {
+    let result = value
+        .get("result")
+        .ok_or_else(|| MetadataError::Malformed(format!("{context}: missing result")))?;
+    let rows = result.as_array().ok_or_else(|| {
+        MetadataError::Malformed(format!("{context}: result must be an array"))
+    })?;
+    let mut out = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        let instrument: DeribitInstrument =
+            serde_json::from_value(row.clone()).map_err(|e| MetadataError::Malformed(format!(
+                "{context}[{index}]: {e}"
+            )))?;
+        out.push(instrument);
     }
-    Ok(vec![MetadataSymbol::spot("BTC_USDC", QuoteCurrency::Usdc, 1001, 4, 2)])
+    Ok(out)
 }
- 
-fn validate_database_symbols(symbols: &[MetadataSymbol]) -> Result<(), MetadataError> {
-    let mut keys = BTreeSet::new();
-    for symbol in symbols {
-        let key_name = symbol.key.canonical_name();
-        symbol.key.validate().map_err(|error| MetadataError::Malformed(format!("invalid metadata identity {key_name}: {error}")))?;
-        if !keys.insert(symbol.key.clone()) {
-            return Err(MetadataError::Malformed(format!("duplicate market identity {key_name}")));
-        }
+
+/// Compatibility helper used by older tests/callers: parse one instruments payload
+/// into metadata symbols after universe filtering.
+pub fn parse_instruments_symbols(value: &Value) -> Result<Vec<MetadataSymbol>, MetadataError> {
+    let instruments = parse_instruments_result(value, "instruments")?;
+    let registry =
+        SymbolRegistry::from_instruments(instruments).map_err(MetadataError::Registry)?;
+    Ok(registry
+        .symbols()
+        .iter()
+        .map(|symbol| MetadataSymbol {
+            key: symbol.key.clone(),
+            instrument_id: Some(symbol.instrument_id),
+            size_decimals: Some(symbol.size_decimals),
+            price_decimals: symbol.price_decimals,
+            tradeable: symbol.tradeable,
+            delisted: symbol.delisted,
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deribit_types::MarketKey;
+
+    fn instrument(
+        name: &str,
+        kind: &str,
+        base: &str,
+        quote: &str,
+        id: u32,
+        active: bool,
+    ) -> Value {
+        json!({
+            "instrument_name": name,
+            "kind": kind,
+            "base_currency": base,
+            "quote_currency": quote,
+            "settlement_currency": quote,
+            "is_active": active,
+            "instrument_id": id,
+            "tick_size": 0.5,
+            "min_trade_amount": 10.0,
+            "contract_size": 10.0
+        })
     }
-    Ok(())
-}
 
-fn parse_meta_universe<'a>(value: &'a Value, context: &str) -> Result<&'a Vec<Value>, MetadataError> {
-    let root = value.as_array().ok_or_else(|| MetadataError::Malformed(format!("{context} must be an array")))?;
-    if root.len() < 2 { return Err(MetadataError::Malformed(format!("{context} must contain metadata and contexts"))); }
-    let universe = root[0].get("universe").and_then(Value::as_array).ok_or_else(|| MetadataError::Malformed(format!("{context} metadata universe must be an array")))?;
-    let contexts = root[1].as_array().ok_or_else(|| MetadataError::Malformed(format!("{context} contexts must be an array")))?;
-    if contexts.len() != universe.len() { return Err(MetadataError::IncompleteSnapshot(format!("{context} universe/context length mismatch"))); }
-    Ok(universe)
+    #[tokio::test]
+    async fn discover_filters_to_btc_non_option_universe() {
+        let fixtures = MetadataFixtures::new(
+            json!({ "result": [
+                instrument("BTC-PERPETUAL", "future", "BTC", "USD", 210838, true),
+                instrument("BTC-25SEP26", "future", "BTC", "USD", 1, true),
+                instrument("BTC-25SEP26-100000-C", "option", "BTC", "USD", 2, true),
+            ]}),
+            json!({ "result": [
+                instrument("BTC_USDC-PERPETUAL", "future", "BTC", "USDC", 211704, true),
+                instrument("ETH_USDC-PERPETUAL", "future", "ETH", "USDC", 3, true),
+            ]}),
+            json!({ "result": [
+                instrument("BTC_USDC", "spot", "BTC", "USDC", 1001, true),
+                instrument("BTC_USDT", "spot", "BTC", "USDT", 1002, true),
+                instrument("BTC_USDE", "spot", "BTC", "USDE", 1003, true),
+                instrument("ETH_BTC", "spot", "ETH", "BTC", 1004, true),
+            ]}),
+        );
+        let snapshot = MetadataDiscovery::from_fixtures(fixtures)
+            .discover()
+            .await
+            .expect("discover");
+        assert!(snapshot.registry.lookup(&MarketKey::btc_perpetual()).is_some());
+        assert!(snapshot
+            .registry
+            .lookup_instrument("BTC_USDC-PERPETUAL")
+            .is_some());
+        assert!(snapshot.registry.lookup_instrument("BTC_USDC").is_some());
+        assert!(snapshot.registry.lookup_instrument("ETH_BTC").is_none());
+        assert!(snapshot
+            .registry
+            .lookup_instrument("BTC-25SEP26-100000-C")
+            .is_none());
+        assert_eq!(snapshot.registry.len(), 6);
+    }
 }
-fn string_field(object: &Map<String, Value>, names: &[&str]) -> Result<String, MetadataError> {
-    names.iter().find_map(|name| object.get(*name).and_then(Value::as_str).map(str::to_owned)).ok_or_else(|| MetadataError::Malformed(format!("missing string field {}", names[0])))
-}
-
-fn number_field(object: &Map<String, Value>, names: &[&str]) -> Result<u32, MetadataError> {
-    names.iter().find_map(|name| object.get(*name).and_then(number_value)).ok_or_else(|| MetadataError::Malformed(format!("missing numeric field {}", names[0])))
-}
-
-fn number_value(value: &Value) -> Option<u32> { value.as_u64().and_then(|n| u32::try_from(n).ok()).or_else(|| value.as_str().and_then(|s| s.parse().ok())) }
-fn decimals(object: &Map<String, Value>, names: &[&str]) -> Result<u8, MetadataError> { number_field(object, names)?.try_into().map_err(|_| MetadataError::Malformed(format!("{} exceeds u8", names[0]))) }
-fn optional_decimals(object: &Map<String, Value>, names: &[&str]) -> Result<Option<u8>, MetadataError> { object.get(names[0]).or_else(|| object.get(names[1])).map(|v| number_value(v).ok_or_else(|| MetadataError::Malformed(format!("{} is not numeric", names[0]))).and_then(|n| n.try_into().map_err(|_| MetadataError::Malformed(format!("{} exceeds u8", names[0]))))).transpose() }
-fn delisted(object: &Map<String, Value>) -> bool { object.get("isDelisted").or_else(|| object.get("delisted")).and_then(Value::as_bool).unwrap_or(false) }
-fn tradeable(object: &Map<String, Value>) -> bool { object.get("tradeable").or_else(|| object.get("isTradeable")).and_then(Value::as_bool).unwrap_or(true) && !delisted(object) }
