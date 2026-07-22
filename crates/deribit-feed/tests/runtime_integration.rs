@@ -270,9 +270,9 @@ fn complete_discovery_partitions_exact_channels_into_disjoint_slots() {
         .clone();
     let (global, market) = partition_subscriptions(&desired);
 
-    assert_eq!(desired.len(), 14);
-    assert_eq!(global.len(), 2);
-    assert_eq!(market.len(), 12);
+    assert_eq!(desired.len(), 21);
+    assert_eq!(global.len(), 7);
+    assert_eq!(market.len(), 14);
     assert!(global.is_disjoint(&market));
     assert_eq!(global.union(&market).cloned().collect::<std::collections::BTreeSet<_>>(), desired);
     assert!(global.iter().any(|key| {
@@ -286,5 +286,16 @@ fn complete_discovery_partitions_exact_channels_into_disjoint_slots() {
             &key.channel,
             FeedChannel::VolatilityIndex { index_name } if index_name == "btc_usdc"
         )
+    }));
+    assert!(global.iter().any(|key| {
+        matches!(
+            &key.channel,
+            FeedChannel::InstrumentState { kind, currency }
+                if kind == "option" && currency == "BTC"
+        )
+    }));
+    assert!(market.iter().any(|key| {
+        key.channel == FeedChannel::Perpetual
+            && key.market.as_ref() == Some(&MarketKey::btc_perpetual())
     }));
 }

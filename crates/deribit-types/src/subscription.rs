@@ -5,14 +5,35 @@ use std::collections::BTreeSet;
 /// BTC DVOL indexes always subscribed alongside the instrument channels.
 pub const BTC_VOLATILITY_INDEXES: [&str; 2] = ["btc_usd", "btc_usdc"];
 
+/// Global `instrument.state.{kind}.{currency}` subscriptions.
+///
+/// Includes `option` so we observe BTC/USDC option lifecycle without
+/// subscribing to option books/trades/tickers.
+pub const BTC_INSTRUMENT_STATE: [(&str, &str); 5] = [
+    ("future", "BTC"),
+    ("future", "USDC"),
+    ("spot", "BTC"),
+    ("option", "BTC"),
+    ("option", "USDC"),
+];
+
+/// True when the Deribit instrument name is a perpetual (funding channel applies).
+pub fn is_perpetual_instrument(instrument_name: &str) -> bool {
+    instrument_name.contains("PERPETUAL")
+}
+
 /// Deribit public channels subscribed by the feed.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub enum FeedChannel {
     Book,
     Trades,
     Ticker,
+    /// Per-instrument funding/interest: `perpetual.{name}.100ms`.
+    Perpetual,
     /// Global `deribit_volatility_index.{index_name}` (no instrument market).
     VolatilityIndex { index_name: String },
+    /// Global `instrument.state.{kind}.{currency}` lifecycle feed.
+    InstrumentState { kind: String, currency: String },
 }
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -181,10 +202,22 @@ fn desired_for_registry(registry: &SymbolRegistry) -> BTreeSet<SubscriptionKey> 
             symbol.key.clone(),
             FeedChannel::Ticker,
         ));
+        if is_perpetual_instrument(&symbol.key.instrument_name) {
+            desired.insert(SubscriptionKey::market(
+                symbol.key.clone(),
+                FeedChannel::Perpetual,
+            ));
+        }
     }
     for index_name in BTC_VOLATILITY_INDEXES {
         desired.insert(SubscriptionKey::global(FeedChannel::VolatilityIndex {
             index_name: index_name.to_owned(),
+        }));
+    }
+    for (kind, currency) in BTC_INSTRUMENT_STATE {
+        desired.insert(SubscriptionKey::global(FeedChannel::InstrumentState {
+            kind: kind.to_owned(),
+            currency: currency.to_owned(),
         }));
     }
     desired

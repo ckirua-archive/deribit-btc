@@ -27,13 +27,15 @@ use projection::{project_event, ProjectionRow};
 
 pub const DEFAULT_DATABASE: &str = "deribit_btc";
 const TABLE: &str = "feed_events";
-const EVENT_ID_TABLES: [&str; 8] = [
+const EVENT_ID_TABLES: [&str; 10] = [
     "feed_events",
     "mids",
     "asset_contexts",
     "trades",
     "book_snapshots",
     "volatility_indexes",
+    "perpetuals",
+    "instrument_states",
     "subscription_events",
     "feed_status",
 ];
@@ -1376,6 +1378,8 @@ mod tests {
             "trades",
             "book_snapshots",
             "volatility_indexes",
+            "perpetuals",
+            "instrument_states",
             "subscription_events",
             "feed_status",
         ] {
