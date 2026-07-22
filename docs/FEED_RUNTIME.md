@@ -1,6 +1,11 @@
-# HIP-3 feed runtime
+# Feed runtime configuration
 
-`deribit-feed` is the public market-data process. It discovers the complete supported HYPE, HYPE spot, and non-delisted HIP-3 universe from Deribit metadata, subscribes to `allMids`, `allDexsAssetCtxs`, `l2Book`, and `trades`, and serves normalized events over length-prefixed MessagePack TCP.
+Environment settings for the Deribit BTC non-option public feed (`deribit-feed`).
+
+`deribit-feed` discovers active BTC non-option instruments via Deribit
+`public/get_instruments`, subscribes to per-instrument `book` / `trades` /
+`ticker` channels, and serves normalized `FeedEvent`s over length-prefixed
+MessagePack TCP on port `6003`.
 
 ## Configuration
 
@@ -12,7 +17,7 @@ Load configuration from the process environment with `FeedConfig::from_env()`.
 | `DERIBIT_FEED_WS_URL` | network WS URL | Public Deribit WebSocket endpoint |
 | `DERIBIT_INFO_URL` | network info URL | Metadata endpoint |
 | `DERIBIT_FEED_HOST` | `127.0.0.1` | TCP listen address |
-| `DERIBIT_FEED_PORT` | `6003` | TCP listen port |
+| `DERIBIT_FEED_PORT` | `6003` | TCP MessagePack listen port (not hip-3 `:6002`) |
 | `DERIBIT_META_REFRESH_SECS` | `60` | Metadata refresh interval |
 | `DERIBIT_JOURNAL_DIR` | unset | Optional append-only journal directory |
 | `DERIBIT_JOURNAL_QUEUE_CAPACITY` | `16384` | Bounded journal queue size |
@@ -237,7 +242,7 @@ export DERIBIT_INFO_URL=https://api.hyperliquid.xyz/info
 export DERIBIT_FEED_WS_URL=wss://api.hyperliquid.xyz/ws
 export DERIBIT_FEED_HOST=127.0.0.1
 export DERIBIT_FEED_PORT=6003
-export DERIBIT_JOURNAL_DIR=/var/lib/hip3/journal
+export DERIBIT_JOURNAL_DIR=/var/lib/deribit-feed/journal
 export CLICKHOUSE_HOST=http://clickhouse.example.internal
 export CLICKHOUSE_PORT=8123
 export CLICKHOUSE_DATABASE=hyperliquid
