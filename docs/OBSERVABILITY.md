@@ -10,6 +10,12 @@ The listener is controlled by:
 - `DERIBIT_HEALTH_HOST` (alias `DERIBIT_HEALTH_HOST`), default `127.0.0.1`
 - `DERIBIT_HEALTH_PORT` (alias `DERIBIT_HEALTH_PORT`), default `6003`
 
+On this host's production env (`deploy/deribit-feed.env.example` and
+`/etc/deribit-btc/deribit-feed.env`), set `DERIBIT_HEALTH_PORT=6104` so health
+does not collide with hip-3 (`6002`/`6003`). The feed TCP port is independently
+`DERIBIT_FEED_PORT=6103`. Treat the numeric default above as a library fallback;
+production binds are whatever the environment sets.
+
 The default loopback bind is intentional: metrics and operational state are not
 publicly exposed unless an operator explicitly chooses a non-loopback address
 with `DERIBIT_ALLOW_NON_LOOPBACK=true`. Do not put credentials or access tokens in
@@ -192,15 +198,16 @@ The supplied systemd unit binds the health listener to loopback and can be
 scraped by a local Prometheus agent. Keep `DERIBIT_HEALTH_HOST=127.0.0.1` unless a
 firewalled monitoring network is explicitly required. For Kubernetes, use
 `/healthz` as the liveness probe and `/readyz` as the readiness probe; expose
-port `6003` only through a restricted internal Service. A typical probe is:
+the configured health port only through a restricted internal Service. On this
+host that port is `6104`. A typical probe is:
 
 ```yaml
 livenessProbe:
-  httpGet: {path: /healthz, port: 6003}
+  httpGet: {path: /healthz, port: 6104}
 readinessProbe:
-  httpGet: {path: /readyz, port: 6003}
+  httpGet: {path: /readyz, port: 6104}
 ```
 
 The feed TCP listener remains separately configured by `DERIBIT_FEED_HOST` and
-`DERIBIT_FEED_PORT` (default `127.0.0.1:6003`). Never bind either listener to a
+`DERIBIT_FEED_PORT` (this host: `127.0.0.1:6103`). Never bind either listener to a
 public interface without network policy and authentication at the perimeter.

@@ -8,16 +8,17 @@ The supplied unit and environment example assume these paths:
 
 | Item | Path or value |
 | --- | --- |
-| Release binary | `/opt/hip3/bin/deribit-feed` |
-| Environment file | `/etc/hip3/deribit-feed.env` |
+| Release binary | `/opt/deribit-btc/bin/deribit-feed` |
+| Environment file | `/etc/deribit-btc/deribit-feed.env` |
 | Journal state | `/var/lib/deribit-feed/journal` |
 | Ephemeral systemd runtime directory | `/run/deribit-feed` |
-| Feed TCP API | `127.0.0.1:6003` |
-| Health/metrics HTTP API | `127.0.0.1:6003` |
+| Feed TCP API | `127.0.0.1:6103` |
+| Health/metrics HTTP API | `127.0.0.1:6104` |
 
 The health listener serves `GET /metrics`, `GET /healthz`, and `GET /readyz`.
 Keep both listeners on loopback unless an authenticated, trusted network
-boundary is provided by the operator.
+boundary is provided by the operator. On hosts that also run hip-3, do not reuse
+hip-3's feed (`6002`) or health (`6003`) ports.
 
 ## Prepare the host
 
@@ -28,13 +29,13 @@ there, and copy only the resulting binary to the production host. Do not copy
 On the production host, create the dedicated account and application layout:
 
 ```sh
-sudo groupadd --system hip3 2>/dev/null || true
-sudo useradd --system --gid hip3 --home-dir /var/lib/deribit-feed \
-  --create-home --shell /usr/sbin/nologin hip3 2>/dev/null || true
-sudo install -d -o root -g root -m 0755 /opt/hip3/bin
-sudo install -d -o root -g root -m 0755 /etc/hip3
-sudo install -d -o hip3 -g hip3 -m 0750 /var/lib/deribit-feed/journal
-sudo install -d -o hip3 -g hip3 -m 0750 /run/deribit-feed
+sudo groupadd --system deribit-btc 2>/dev/null || true
+sudo useradd --system --gid deribit-btc --home-dir /var/lib/deribit-feed \
+  --create-home --shell /usr/sbin/nologin deribit-btc 2>/dev/null || true
+sudo install -d -o root -g root -m 0755 /opt/deribit-btc/bin
+sudo install -d -o root -g root -m 0755 /etc/deribit-btc
+sudo install -d -o deribit-btc -g deribit-btc -m 0750 /var/lib/deribit-feed/journal
+sudo install -d -o deribit-btc -g deribit-btc -m 0750 /run/deribit-feed
 ```
 
 `StateDirectory=deribit-feed` and `RuntimeDirectory=deribit-feed` in the unit also
@@ -47,21 +48,21 @@ yet been started. The journal writer creates its UTC-day subdirectories below
 Install the binary and deployment files:
 
 ```sh
-sudo install -o root -g root -m 0755 target/release/deribit-feed /opt/hip3/bin/deribit-feed
+sudo install -o root -g root -m 0755 target/release/deribit-feed /opt/deribit-btc/bin/deribit-feed
 sudo install -o root -g root -m 0644 deploy/deribit-feed.service \
   /etc/systemd/system/deribit-feed.service
-sudo install -o root -g hip3 -m 0640 deploy/deribit-feed.env.example \
-  /etc/hip3/deribit-feed.env
-sudo install -d -o root -g root -m 0755 /opt/hip3/docs
+sudo install -o root -g deribit-btc -m 0640 deploy/deribit-feed.env.example \
+  /etc/deribit-btc/deribit-feed.env
+sudo install -d -o root -g root -m 0755 /opt/deribit-btc/docs
 sudo install -o root -g root -m 0644 docs/PRODUCTION_DEPLOYMENT.md \
-  /opt/hip3/docs/PRODUCTION_DEPLOYMENT.md
+  /opt/deribit-btc/docs/PRODUCTION_DEPLOYMENT.md
 ```
 
-Edit `/etc/hip3/deribit-feed.env` on the host. At minimum, verify
-`DERIBIT_NETWORK`, `DERIBIT_FEED_LIVE=true`, the two loopback listeners,
-`DERIBIT_JOURNAL_DIR=/var/lib/deribit-feed/journal`, and the ClickHouse settings if
-persistence is enabled. The checked-in example has safe defaults and contains
-no secret values.
+Edit `/etc/deribit-btc/deribit-feed.env` on the host. At minimum, verify
+`DERIBIT_NETWORK`, `DERIBIT_FEED_LIVE=true`, the two loopback listeners
+(`6103` / `6104`), `DERIBIT_JOURNAL_DIR=/var/lib/deribit-feed/journal`, and the
+ClickHouse settings if persistence is enabled. The checked-in example has safe
+defaults and contains no secret values.
 
 ## Secrets and ClickHouse
 
@@ -76,17 +77,18 @@ port, for this service.
 There are two supported ways to inject a password without putting it in git:
 
 1. Put `CLICKHOUSE_PASSWORD=...` in the root-owned file
-   `/etc/hip3/deribit-feed.env`, with mode `0640` and group `hip3` as shown above.
-   Treat that file as a secret, restrict backups and configuration-management
-   logs, and never paste its contents into `systemctl show` output.
+   `/etc/deribit-btc/deribit-feed.env`, with mode `0640` and group `deribit-btc`
+   as shown above. Treat that file as a secret, restrict backups and
+   configuration-management logs, and never paste its contents into
+   `systemctl show` output.
 2. Prefer a systemd credential for hosts that already manage credentials that
    way. Store an env-format credential outside the repository, for example
-   `/etc/hip3/credentials/clickhouse.env` containing only
+   `/etc/deribit-btc/credentials/clickhouse.env` containing only
    `CLICKHOUSE_PASSWORD=...`, then add a drop-in:
 
    ```sh
-   sudo install -d -o root -g root -m 0750 /etc/hip3/credentials
-   sudo chmod 0600 /etc/hip3/credentials/clickhouse.env
+   sudo install -d -o root -g root -m 0750 /etc/deribit-btc/credentials
+   sudo chmod 0600 /etc/deribit-btc/credentials/clickhouse.env
    sudo systemctl edit deribit-feed
    ```
 
@@ -94,7 +96,7 @@ There are two supported ways to inject a password without putting it in git:
 
    ```ini
    [Service]
-   LoadCredential=clickhouse.env:/etc/hip3/credentials/clickhouse.env
+   LoadCredential=clickhouse.env:/etc/deribit-btc/credentials/clickhouse.env
    ```
 
    The unit's optional `EnvironmentFile=-%d/clickhouse.env` reads that
@@ -181,8 +183,8 @@ local TCP and health listeners. It also omits `SystemCallFilter` because a
 prematurely narrow syscall allow-list can break the Rust async runtime,
 resolver, or TLS backend across supported hosts. `PrivateUsers` is omitted
 because user namespaces can change the ownership/credential behavior of the
-systemd-managed state and credential paths; the dedicated `hip3` account and
-capability bounding already provide the required privilege boundary. Do not
+systemd-managed state and credential paths; the dedicated `deribit-btc` account
+and capability bounding already provide the required privilege boundary. Do not
 remove the allowed address families or writable state path without testing
 the corresponding runtime behavior.
 
@@ -200,10 +202,10 @@ future runtime artifact elsewhere requires a unit drop-in/update to
 Confirm the listeners and the endpoint split:
 
 ```sh
-sudo ss -ltnp | grep -E ':6003|:6003'
-curl --fail --silent --show-error http://127.0.0.1:6003/healthz
-curl --fail --silent --show-error http://127.0.0.1:6003/readyz
-curl --fail --silent --show-error http://127.0.0.1:6003/metrics
+sudo ss -ltnp | grep -E ':6103|:6104'
+curl --fail --silent --show-error http://127.0.0.1:6104/healthz
+curl --fail --silent --show-error http://127.0.0.1:6104/readyz
+curl --fail --silent --show-error http://127.0.0.1:6104/metrics
 ```
 
 `/healthz` indicates that the process is alive. `/readyz` remains unsuccessful
@@ -217,7 +219,7 @@ Check that the journal is writable by the service account and that the host
 filesystem remains protected:
 
 ```sh
-sudo -u hip3 test -w /var/lib/deribit-feed/journal
+sudo -u deribit-btc test -w /var/lib/deribit-feed/journal
 sudo systemctl show deribit-feed.service -p ProtectSystem -p ReadWritePaths
 sudo journalctl -u deribit-feed.service -f
 ```
@@ -233,13 +235,13 @@ Keep the current binary and journal until the replacement has passed the
 post-start checks. A simple same-host upgrade is:
 
 ```sh
-sudo cp -a /opt/hip3/bin/deribit-feed /opt/hip3/bin/deribit-feed.previous
-sudo install -o root -g root -m 0755 target/release/deribit-feed /opt/hip3/bin/deribit-feed
+sudo cp -a /opt/deribit-btc/bin/deribit-feed /opt/deribit-btc/bin/deribit-feed.previous
+sudo install -o root -g root -m 0755 target/release/deribit-feed /opt/deribit-btc/bin/deribit-feed
 sudo systemctl daemon-reload
 sudo systemctl restart deribit-feed.service
 sudo systemctl status --no-pager deribit-feed.service
-curl --fail --silent --show-error http://127.0.0.1:6003/healthz
-curl --fail --silent --show-error http://127.0.0.1:6003/readyz
+curl --fail --silent --show-error http://127.0.0.1:6104/healthz
+curl --fail --silent --show-error http://127.0.0.1:6104/readyz
 ```
 
 Do not delete or recreate `/var/lib/deribit-feed` during an upgrade. Existing
@@ -255,10 +257,10 @@ journal state:
 
 ```sh
 sudo systemctl stop deribit-feed.service
-sudo mv /opt/hip3/bin/deribit-feed /opt/hip3/bin/deribit-feed.failed
-sudo mv /opt/hip3/bin/deribit-feed.previous /opt/hip3/bin/deribit-feed
-sudo chown root:root /opt/hip3/bin/deribit-feed
-sudo chmod 0755 /opt/hip3/bin/deribit-feed
+sudo mv /opt/deribit-btc/bin/deribit-feed /opt/deribit-btc/bin/deribit-feed.failed
+sudo mv /opt/deribit-btc/bin/deribit-feed.previous /opt/deribit-btc/bin/deribit-feed
+sudo chown root:root /opt/deribit-btc/bin/deribit-feed
+sudo chmod 0755 /opt/deribit-btc/bin/deribit-feed
 sudo systemctl start deribit-feed.service
 sudo systemctl status --no-pager deribit-feed.service
 sudo journalctl -u deribit-feed.service -b --no-pager -n 200
