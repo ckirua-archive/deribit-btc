@@ -7,14 +7,16 @@
 
 use deribit_feed_ws::{
     ActiveAssetCtxPayload, AllDexsAssetCtxsPayload, AllMidsPayload, AssetContext, DecodedFrame,
-    DecodedPayload, DexAssetCtx, InstrumentStatePayload, L2BookPayload, PerpetualPayload,
-    SubscriptionResponse, TradePayload, TradesPayload, VolatilityIndexPayload,
+    DecodedPayload, DexAssetCtx, EstimatedExpirationPricePayload, InstrumentStatePayload,
+    L2BookPayload, PerpetualPayload, PriceIndexPayload, SubscriptionResponse, TradePayload,
+    TradesPayload, VolatilityIndexPayload,
 };
 use deribit_types::{
-    AssetContextData, AssetCtxUpdate, BookLevel, FeedChannel, FeedEvent, FixedPoint,
-    InstrumentStateUpdate, L2BookSnapshot, MarketKey, MarketKind, MidsUpdate, PerpetualUpdate,
-    Price, Quantity, SubscriptionAckStatus, SubscriptionKey, SubscriptionStatus, Symbol,
-    SymbolRegistry, Trade, TradeBatch, TradeSide, VolatilityIndexUpdate, BTC_VOLATILITY_INDEXES,
+    AssetContextData, AssetCtxUpdate, BookLevel, EstimatedExpirationPriceUpdate, FeedChannel,
+    FeedEvent, FixedPoint, InstrumentStateUpdate, L2BookSnapshot, MarketKey, MarketKind, MidsUpdate,
+    PerpetualUpdate, Price, PriceIndexUpdate, Quantity, SubscriptionAckStatus, SubscriptionKey,
+    SubscriptionStatus, Symbol, SymbolRegistry, Trade, TradeBatch, TradeSide, VolatilityIndexUpdate,
+    BTC_ESTIMATED_EXPIRATION_INDEXES, BTC_PRICE_INDEXES, BTC_VOLATILITY_INDEXES,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -114,6 +116,10 @@ pub fn normalize_payload(
         DecodedPayload::Trades(value) => normalize_trades(channel, value, registry, received_at_ms),
         DecodedPayload::VolatilityIndex(value) => {
             normalize_volatility_index(channel, value, received_at_ms)
+        }
+        DecodedPayload::PriceIndex(value) => normalize_price_index(channel, value, received_at_ms),
+        DecodedPayload::EstimatedExpirationPrice(value) => {
+            normalize_estimated_expiration(channel, value, received_at_ms)
         }
         DecodedPayload::Perpetual(value) => {
             normalize_perpetual(channel, value, registry, received_at_ms)
@@ -435,6 +441,72 @@ fn normalize_volatility_index(
             index_name: payload.index_name,
             volatility,
             exchange_ts_ms: payload.timestamp,
+            received_at_ms,
+        },
+    ))])
+}
+
+fn normalize_price_index(
+    channel: &str,
+    payload: PriceIndexPayload,
+    received_at_ms: u64,
+) -> NormalizationResult {
+    if !BTC_PRICE_INDEXES
+        .iter()
+        .any(|name| *name == payload.index_name.as_str())
+    {
+        return Ok(vec![Normalized::Ignored(IgnoredUnknown {
+            channel: channel.to_owned(),
+            coin: Some(payload.index_name),
+            market: None,
+        })]);
+    }
+    let price = parse_fixed(channel, &payload.index_name, &payload.price, "price")?;
+    Ok(vec![Normalized::Event(FeedEvent::PriceIndex(
+        PriceIndexUpdate {
+            index_name: payload.index_name,
+            price,
+            exchange_ts_ms: payload.timestamp,
+            received_at_ms,
+        },
+    ))])
+}
+
+fn normalize_estimated_expiration(
+    channel: &str,
+    payload: EstimatedExpirationPricePayload,
+    received_at_ms: u64,
+) -> NormalizationResult {
+    if !BTC_ESTIMATED_EXPIRATION_INDEXES
+        .iter()
+        .any(|name| *name == payload.index_name.as_str())
+    {
+        return Ok(vec![Normalized::Ignored(IgnoredUnknown {
+            channel: channel.to_owned(),
+            coin: Some(payload.index_name),
+            market: None,
+        })]);
+    }
+    let price = parse_fixed(channel, &payload.index_name, &payload.price, "price")?;
+    let left_ticks = payload
+        .left_ticks
+        .as_deref()
+        .map(|raw| parse_fixed(channel, &payload.index_name, raw, "left_ticks"))
+        .transpose()?;
+    let total_ticks = payload
+        .total_ticks
+        .as_deref()
+        .map(|raw| parse_fixed(channel, &payload.index_name, raw, "total_ticks"))
+        .transpose()?;
+    Ok(vec![Normalized::Event(FeedEvent::EstimatedExpirationPrice(
+        EstimatedExpirationPriceUpdate {
+            index_name: payload.index_name,
+            price,
+            seconds: payload.seconds,
+            is_estimated: payload.is_estimated,
+            left_ticks,
+            total_ticks,
+            exchange_ts_ms: None,
             received_at_ms,
         },
     ))])

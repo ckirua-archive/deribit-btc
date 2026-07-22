@@ -1,7 +1,7 @@
 use deribit_types::{
-    AssetContextData, FeedEvent, L2BookDiff, L2BookSnapshot, MarketKey, Price, RegistryDiff,
-    RegistryError, RegistrySnapshot, SubscriptionAckStatus, SubscriptionKey, SubscriptionState,
-    Symbol, SymbolRegistry, Trade, TradeBatch,
+    AssetContextData, EstimatedExpirationPriceUpdate, FeedEvent, L2BookDiff, L2BookSnapshot,
+    MarketKey, Price, RegistryDiff, RegistryError, RegistrySnapshot, SubscriptionAckStatus,
+    SubscriptionKey, SubscriptionState, Symbol, SymbolRegistry, Trade, TradeBatch,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use thiserror::Error;
@@ -102,6 +102,8 @@ pub struct FeedCore {
     books: BTreeMap<MarketKey, BookState>,
     trades: BTreeMap<MarketKey, VecDeque<Trade>>,
     volatility_indexes: BTreeMap<String, Price>,
+    price_indexes: BTreeMap<String, Price>,
+    estimated_expiration: BTreeMap<String, EstimatedExpirationPriceUpdate>,
     perpetuals: BTreeMap<MarketKey, (Price, Price)>,
     timestamps: BTreeMap<MarketKey, MarketTimestamps>,
     trade_capacity: usize,
@@ -146,6 +148,8 @@ impl FeedCore {
             books: BTreeMap::new(),
             trades: BTreeMap::new(),
             volatility_indexes: BTreeMap::new(),
+            price_indexes: BTreeMap::new(),
+            estimated_expiration: BTreeMap::new(),
             perpetuals: BTreeMap::new(),
             timestamps: BTreeMap::new(),
             trade_capacity,
@@ -338,16 +342,19 @@ impl FeedCore {
             FeedEvent::VolatilityIndex(update) => {
                 self.volatility_indexes
                     .insert(update.index_name.clone(), update.volatility);
-                self.latest_received_at_ms = Some(
-                    self.latest_received_at_ms
-                        .map_or(update.received_at_ms, |value| value.max(update.received_at_ms)),
-                );
-                if let Some(exchange_ts_ms) = update.exchange_ts_ms {
-                    self.latest_exchange_ts_ms = Some(
-                        self.latest_exchange_ts_ms
-                            .map_or(exchange_ts_ms, |value| value.max(exchange_ts_ms)),
-                    );
-                }
+                self.touch_global(update.received_at_ms, update.exchange_ts_ms);
+                Ok(ApplyResult::Applied)
+            }
+            FeedEvent::PriceIndex(update) => {
+                self.price_indexes
+                    .insert(update.index_name.clone(), update.price);
+                self.touch_global(update.received_at_ms, update.exchange_ts_ms);
+                Ok(ApplyResult::Applied)
+            }
+            FeedEvent::EstimatedExpirationPrice(update) => {
+                self.estimated_expiration
+                    .insert(update.index_name.clone(), update.clone());
+                self.touch_global(update.received_at_ms, update.exchange_ts_ms);
                 Ok(ApplyResult::Applied)
             }
             FeedEvent::Perpetual(update) => {
@@ -362,16 +369,7 @@ impl FeedCore {
                 Ok(ApplyResult::Applied)
             }
             FeedEvent::InstrumentState(update) => {
-                self.latest_received_at_ms = Some(
-                    self.latest_received_at_ms
-                        .map_or(update.received_at_ms, |value| value.max(update.received_at_ms)),
-                );
-                if let Some(exchange_ts_ms) = update.exchange_ts_ms {
-                    self.latest_exchange_ts_ms = Some(
-                        self.latest_exchange_ts_ms
-                            .map_or(exchange_ts_ms, |value| value.max(exchange_ts_ms)),
-                    );
-                }
+                self.touch_global(update.received_at_ms, update.exchange_ts_ms);
                 Ok(ApplyResult::Applied)
             }
             FeedEvent::SubscriptionStatus(status) => {
@@ -550,6 +548,19 @@ impl FeedCore {
             self.latest_received_at_ms
                 .map_or(received_at_ms, |previous| previous.max(received_at_ms)),
         );
+    }
+
+    fn touch_global(&mut self, received_at_ms: u64, exchange_ts_ms: Option<u64>) {
+        self.latest_received_at_ms = Some(
+            self.latest_received_at_ms
+                .map_or(received_at_ms, |previous| previous.max(received_at_ms)),
+        );
+        if let Some(value) = exchange_ts_ms {
+            self.latest_exchange_ts_ms = Some(
+                self.latest_exchange_ts_ms
+                    .map_or(value, |previous| previous.max(value)),
+            );
+        }
     }
 }
 

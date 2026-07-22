@@ -71,6 +71,30 @@ pub fn project_event(record: &JournalRecord<FeedEvent>, event_id: &str) -> Vec<P
                 "volatility": update.volatility.to_string(),
             }),
         )],
+        FeedEvent::PriceIndex(update) => vec![row(
+            "price_indexes",
+            event_id,
+            json!({
+                "received_at_ms": record.received_at_ms,
+                "exchange_ts_ms": update.exchange_ts_ms,
+                "index_name": update.index_name,
+                "price": update.price.to_string(),
+            }),
+        )],
+        FeedEvent::EstimatedExpirationPrice(update) => vec![row(
+            "estimated_expiration_prices",
+            event_id,
+            json!({
+                "received_at_ms": record.received_at_ms,
+                "exchange_ts_ms": update.exchange_ts_ms,
+                "index_name": update.index_name,
+                "price": update.price.to_string(),
+                "seconds": update.seconds,
+                "is_estimated": update.is_estimated,
+                "left_ticks": update.left_ticks.map(|v| v.to_string()),
+                "total_ticks": update.total_ticks.map(|v| v.to_string()),
+            }),
+        )],
         FeedEvent::Perpetual(update) => vec![row(
             "perpetuals",
             event_id,
@@ -196,6 +220,10 @@ fn channel_name(key: &SubscriptionKey) -> String {
         FeedChannel::Perpetual => "perpetual".to_owned(),
         FeedChannel::VolatilityIndex { index_name } => {
             format!("deribit_volatility_index.{index_name}")
+        }
+        FeedChannel::PriceIndex { index_name } => format!("deribit_price_index.{index_name}"),
+        FeedChannel::EstimatedExpirationPrice { index_name } => {
+            format!("estimated_expiration_price.{index_name}")
         }
         FeedChannel::InstrumentState { kind, currency } => {
             format!("instrument.state.{kind}.{currency}")

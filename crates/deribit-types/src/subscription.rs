@@ -5,6 +5,12 @@ use std::collections::BTreeSet;
 /// BTC DVOL indexes always subscribed alongside the instrument channels.
 pub const BTC_VOLATILITY_INDEXES: [&str; 2] = ["btc_usd", "btc_usdc"];
 
+/// Deribit price indexes for BTC quote bases we trade / spot against.
+pub const BTC_PRICE_INDEXES: [&str; 4] = ["btc_usd", "btc_usdc", "btc_usdt", "btc_usde"];
+
+/// Estimated expiration/delivery price indexes (inverse BTC futures settle on USD).
+pub const BTC_ESTIMATED_EXPIRATION_INDEXES: [&str; 1] = ["btc_usd"];
+
 /// Global `instrument.state.{kind}.{currency}` subscriptions.
 ///
 /// Includes `option` so we observe BTC/USDC option lifecycle without
@@ -32,6 +38,10 @@ pub enum FeedChannel {
     Perpetual,
     /// Global `deribit_volatility_index.{index_name}` (no instrument market).
     VolatilityIndex { index_name: String },
+    /// Global `deribit_price_index.{index_name}`.
+    PriceIndex { index_name: String },
+    /// Global `estimated_expiration_price.{index_name}`.
+    EstimatedExpirationPrice { index_name: String },
     /// Global `instrument.state.{kind}.{currency}` lifecycle feed.
     InstrumentState { kind: String, currency: String },
 }
@@ -211,6 +221,16 @@ fn desired_for_registry(registry: &SymbolRegistry) -> BTreeSet<SubscriptionKey> 
     }
     for index_name in BTC_VOLATILITY_INDEXES {
         desired.insert(SubscriptionKey::global(FeedChannel::VolatilityIndex {
+            index_name: index_name.to_owned(),
+        }));
+    }
+    for index_name in BTC_PRICE_INDEXES {
+        desired.insert(SubscriptionKey::global(FeedChannel::PriceIndex {
+            index_name: index_name.to_owned(),
+        }));
+    }
+    for index_name in BTC_ESTIMATED_EXPIRATION_INDEXES {
+        desired.insert(SubscriptionKey::global(FeedChannel::EstimatedExpirationPrice {
             index_name: index_name.to_owned(),
         }));
     }

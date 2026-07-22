@@ -19,8 +19,8 @@ pub use registry::{
     SymbolChange, SymbolRegistry,
 };
 pub use subscription::{
-    is_perpetual_instrument, FeedChannel, SubscriptionKey, SubscriptionState, BTC_INSTRUMENT_STATE,
-    BTC_VOLATILITY_INDEXES,
+    is_perpetual_instrument, FeedChannel, SubscriptionKey, SubscriptionState, BTC_ESTIMATED_EXPIRATION_INDEXES,
+    BTC_INSTRUMENT_STATE, BTC_PRICE_INDEXES, BTC_VOLATILITY_INDEXES,
 };
 pub use universe::{
     accept_instrument, filter_instruments, AcceptedInstrument, DeribitInstrument, RejectReason,
@@ -120,6 +120,8 @@ mod tests {
                     .filter(|s| is_perpetual_instrument(&s.key.instrument_name))
                     .count()
                 + BTC_VOLATILITY_INDEXES.len()
+                + BTC_PRICE_INDEXES.len()
+                + BTC_ESTIMATED_EXPIRATION_INDEXES.len()
                 + BTC_INSTRUMENT_STATE.len()
         );
         assert!(initial.iter().any(|key| {
@@ -143,6 +145,18 @@ mod tests {
             matches!(
                 &key.channel,
                 FeedChannel::VolatilityIndex { index_name } if index_name == "btc_usdc"
+            )
+        }));
+        assert!(initial.iter().any(|key| {
+            matches!(
+                &key.channel,
+                FeedChannel::PriceIndex { index_name } if index_name == "btc_usdt"
+            )
+        }));
+        assert!(initial.iter().any(|key| {
+            matches!(
+                &key.channel,
+                FeedChannel::EstimatedExpirationPrice { index_name } if index_name == "btc_usd"
             )
         }));
         assert!(initial.iter().any(|key| {
