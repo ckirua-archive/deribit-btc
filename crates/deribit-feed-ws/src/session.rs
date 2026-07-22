@@ -330,6 +330,18 @@ pub fn deribit_channel(key: &SubscriptionKey) -> Result<String, String> {
             }
             format!("deribit_volatility_index.{index_name}")
         }
+        FeedChannel::PriceIndex { index_name } => {
+            if index_name.trim().is_empty() {
+                return Err("price index_name is empty".to_owned());
+            }
+            format!("deribit_price_index.{index_name}")
+        }
+        FeedChannel::EstimatedExpirationPrice { index_name } => {
+            if index_name.trim().is_empty() {
+                return Err("estimated expiration index_name is empty".to_owned());
+            }
+            format!("estimated_expiration_price.{index_name}")
+        }
         FeedChannel::InstrumentState { kind, currency } => {
             if kind.trim().is_empty() || currency.trim().is_empty() {
                 return Err("instrument.state kind/currency is empty".to_owned());
@@ -351,9 +363,10 @@ pub fn deribit_channel(key: &SubscriptionKey) -> Result<String, String> {
                 FeedChannel::Trades => format!("trades.{name}.100ms"),
                 FeedChannel::Ticker => format!("ticker.{name}.100ms"),
                 FeedChannel::Perpetual => format!("perpetual.{name}.100ms"),
-                FeedChannel::VolatilityIndex { .. } | FeedChannel::InstrumentState { .. } => {
-                    unreachable!()
-                }
+                FeedChannel::VolatilityIndex { .. }
+                | FeedChannel::PriceIndex { .. }
+                | FeedChannel::EstimatedExpirationPrice { .. }
+                | FeedChannel::InstrumentState { .. } => unreachable!(),
             }
         }
     })

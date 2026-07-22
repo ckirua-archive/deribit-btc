@@ -8,7 +8,7 @@
 use deribit_types::{
     is_perpetual_instrument, AssetCtxUpdate, FeedChannel, FeedEvent, L2BookSnapshot, MarketKey,
     MidsUpdate, RegistryDiff, RegistryError, RegistrySnapshot, SubscriptionKey, SymbolRegistry,
-    BTC_INSTRUMENT_STATE, BTC_VOLATILITY_INDEXES,
+    BTC_ESTIMATED_EXPIRATION_INDEXES, BTC_INSTRUMENT_STATE, BTC_PRICE_INDEXES, BTC_VOLATILITY_INDEXES,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -292,6 +292,20 @@ fn validate_subscription(registry: &SymbolRegistry, subscription: &SubscriptionK
         }
         (None, FeedChannel::VolatilityIndex { index_name })
             if BTC_VOLATILITY_INDEXES
+                .iter()
+                .any(|name| *name == index_name.as_str()) =>
+        {
+            Ok(())
+        }
+        (None, FeedChannel::PriceIndex { index_name })
+            if BTC_PRICE_INDEXES
+                .iter()
+                .any(|name| *name == index_name.as_str()) =>
+        {
+            Ok(())
+        }
+        (None, FeedChannel::EstimatedExpirationPrice { index_name })
+            if BTC_ESTIMATED_EXPIRATION_INDEXES
                 .iter()
                 .any(|name| *name == index_name.as_str()) =>
         {

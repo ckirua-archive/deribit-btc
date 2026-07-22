@@ -485,6 +485,16 @@ fn event_matches(event: &FeedEvent, subscriptions: &BTreeSet<SubscriptionKey>) -
         ) => index_name == &update.index_name,
         (
             None,
+            FeedChannel::PriceIndex { index_name },
+            FeedEvent::PriceIndex(update),
+        ) => index_name == &update.index_name,
+        (
+            None,
+            FeedChannel::EstimatedExpirationPrice { index_name },
+            FeedEvent::EstimatedExpirationPrice(update),
+        ) => index_name == &update.index_name,
+        (
+            None,
             FeedChannel::InstrumentState { kind, currency },
             FeedEvent::InstrumentState(update),
         ) => kind == &update.kind && currency == &update.currency,

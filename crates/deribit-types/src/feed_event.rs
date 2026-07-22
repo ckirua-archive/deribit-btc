@@ -102,6 +102,26 @@ pub struct VolatilityIndexUpdate {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PriceIndexUpdate {
+    pub index_name: String,
+    pub price: Price,
+    pub exchange_ts_ms: Option<u64>,
+    pub received_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EstimatedExpirationPriceUpdate {
+    pub index_name: String,
+    pub price: Price,
+    pub seconds: i64,
+    pub is_estimated: bool,
+    pub left_ticks: Option<Price>,
+    pub total_ticks: Option<Price>,
+    pub exchange_ts_ms: Option<u64>,
+    pub received_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PerpetualUpdate {
     pub market: MarketKey,
     pub interest: Price,
@@ -132,6 +152,8 @@ pub enum FeedEvent {
     L2BookDiff(L2BookDiff),
     Trades(TradeBatch),
     VolatilityIndex(VolatilityIndexUpdate),
+    PriceIndex(PriceIndexUpdate),
+    EstimatedExpirationPrice(EstimatedExpirationPriceUpdate),
     Perpetual(PerpetualUpdate),
     InstrumentState(InstrumentStateUpdate),
     SubscriptionStatus(SubscriptionStatus),
@@ -152,6 +174,8 @@ impl FeedEvent {
             Self::SymbolsSnapshot { .. }
             | Self::SymbolsDiff { .. }
             | Self::VolatilityIndex(_)
+            | Self::PriceIndex(_)
+            | Self::EstimatedExpirationPrice(_)
             | Self::InstrumentState(_)
             | Self::WsStatus(_)
             | Self::Heartbeat(_) => None,
@@ -166,6 +190,8 @@ impl FeedEvent {
             Self::L2BookDiff(v) => v.received_at_ms,
             Self::Trades(v) => v.received_at_ms,
             Self::VolatilityIndex(v) => v.received_at_ms,
+            Self::PriceIndex(v) => v.received_at_ms,
+            Self::EstimatedExpirationPrice(v) => v.received_at_ms,
             Self::Perpetual(v) => v.received_at_ms,
             Self::InstrumentState(v) => v.received_at_ms,
             Self::SubscriptionStatus(v) => v.received_at_ms,

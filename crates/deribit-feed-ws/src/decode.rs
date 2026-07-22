@@ -31,6 +31,8 @@ pub enum DecodedPayload {
     /// A valid envelope for a channel this crate does not interpret yet.
     Unknown(Value),
     VolatilityIndex(VolatilityIndexPayload),
+    PriceIndex(PriceIndexPayload),
+    EstimatedExpirationPrice(EstimatedExpirationPricePayload),
     Perpetual(PerpetualPayload),
     InstrumentState(InstrumentStatePayload),
 }
@@ -191,6 +193,23 @@ pub struct VolatilityIndexPayload {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct PriceIndexPayload {
+    pub index_name: String,
+    pub price: String,
+    pub timestamp: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstimatedExpirationPricePayload {
+    pub index_name: String,
+    pub price: String,
+    pub seconds: i64,
+    pub is_estimated: bool,
+    pub left_ticks: Option<String>,
+    pub total_ticks: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct PerpetualPayload {
     pub instrument_name: String,
     pub interest: String,
@@ -304,6 +323,14 @@ fn decode_deribit_rpc(object: &Map<String, Value>) -> Result<DecodedFrame, Decod
         FeedChannel::VolatilityIndex { index_name } => Ok(DecodedPayload::VolatilityIndex(
             parse_deribit_volatility_index(&channel, index_name, data)?,
         )),
+        FeedChannel::PriceIndex { index_name } => Ok(DecodedPayload::PriceIndex(
+            parse_deribit_price_index(&channel, index_name, data)?,
+        )),
+        FeedChannel::EstimatedExpirationPrice { index_name } => {
+            Ok(DecodedPayload::EstimatedExpirationPrice(
+                parse_deribit_estimated_expiration(&channel, index_name, data)?,
+            ))
+        }
         FeedChannel::InstrumentState { kind, currency } => {
             Ok(DecodedPayload::InstrumentState(parse_deribit_instrument_state(
                 &channel, kind, currency, data,
@@ -503,6 +530,22 @@ pub fn decode_deribit_channel(channel: &str) -> Option<SubscriptionKey> {
             index_name: index_name.to_owned(),
         }));
     }
+    if let Some(index_name) = channel.strip_prefix("deribit_price_index.") {
+        if index_name.is_empty() || index_name.contains('.') {
+            return None;
+        }
+        return Some(SubscriptionKey::global(FeedChannel::PriceIndex {
+            index_name: index_name.to_owned(),
+        }));
+    }
+    if let Some(index_name) = channel.strip_prefix("estimated_expiration_price.") {
+        if index_name.is_empty() || index_name.contains('.') {
+            return None;
+        }
+        return Some(SubscriptionKey::global(FeedChannel::EstimatedExpirationPrice {
+            index_name: index_name.to_owned(),
+        }));
+    }
     if let Some(rest) = channel.strip_prefix("instrument.state.") {
         let mut parts = rest.splitn(2, '.');
         let kind = parts.next()?.to_owned();
@@ -607,6 +650,63 @@ fn parse_deribit_volatility_index(
         index_name,
         volatility,
         timestamp: object.get("timestamp").and_then(Value::as_u64),
+    })
+}
+
+fn parse_deribit_price_index(
+    channel: &str,
+    expected_index: &str,
+    data: Value,
+) -> Result<PriceIndexPayload, DecodeError> {
+    let object = data
+        .as_object()
+        .ok_or_else(|| malformed(channel, "price index data must be an object"))?;
+    let index_name = object
+        .get("index_name")
+        .and_then(Value::as_str)
+        .unwrap_or(expected_index)
+        .to_owned();
+    if index_name.is_empty() {
+        return Err(malformed(channel, "missing index_name"));
+    }
+    let price = object
+        .get("price")
+        .and_then(wire_number_string)
+        .ok_or_else(|| malformed(channel, "missing price"))?;
+    Ok(PriceIndexPayload {
+        index_name,
+        price,
+        timestamp: object.get("timestamp").and_then(Value::as_u64),
+    })
+}
+
+fn parse_deribit_estimated_expiration(
+    channel: &str,
+    expected_index: &str,
+    data: Value,
+) -> Result<EstimatedExpirationPricePayload, DecodeError> {
+    let object = data
+        .as_object()
+        .ok_or_else(|| malformed(channel, "estimated expiration data must be an object"))?;
+    let price = object
+        .get("price")
+        .and_then(wire_number_string)
+        .ok_or_else(|| malformed(channel, "missing price"))?;
+    let seconds = object
+        .get("seconds")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| malformed(channel, "missing seconds"))?;
+    let is_estimated = object
+        .get("is_estimated")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| malformed(channel, "missing is_estimated"))?;
+    Ok(EstimatedExpirationPricePayload {
+        index_name: expected_index.to_owned(),
+        price,
+        seconds,
+        is_estimated,
+        left_ticks: object.get("left_ticks").and_then(wire_number_string),
+        total_ticks: object.get("total_ticks").and_then(wire_number_string),
     })
 }
 

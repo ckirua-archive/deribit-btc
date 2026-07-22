@@ -106,6 +106,36 @@ PARTITION BY toDate(toDateTime(received_at_ms / 1000))
 ORDER BY (index_name, received_at_ms)
 TTL toDateTime(received_at_ms / 1000) + INTERVAL 365 DAY;
 
+CREATE TABLE IF NOT EXISTS `deribit_btc`.`price_indexes`
+(
+    event_id String DEFAULT '',
+    received_at_ms UInt64,
+    exchange_ts_ms Nullable(UInt64),
+    index_name LowCardinality(String),
+    price Decimal(38, 18)
+)
+ENGINE = MergeTree
+PARTITION BY toDate(toDateTime(received_at_ms / 1000))
+ORDER BY (index_name, received_at_ms)
+TTL toDateTime(received_at_ms / 1000) + INTERVAL 365 DAY;
+
+CREATE TABLE IF NOT EXISTS `deribit_btc`.`estimated_expiration_prices`
+(
+    event_id String DEFAULT '',
+    received_at_ms UInt64,
+    exchange_ts_ms Nullable(UInt64),
+    index_name LowCardinality(String),
+    price Decimal(38, 18),
+    seconds Int64,
+    is_estimated Bool,
+    left_ticks Nullable(Decimal(38, 18)),
+    total_ticks Nullable(Decimal(38, 18))
+)
+ENGINE = MergeTree
+PARTITION BY toDate(toDateTime(received_at_ms / 1000))
+ORDER BY (index_name, received_at_ms)
+TTL toDateTime(received_at_ms / 1000) + INTERVAL 365 DAY;
+
 CREATE TABLE IF NOT EXISTS `deribit_btc`.`perpetuals`
 (
     event_id String DEFAULT '',
