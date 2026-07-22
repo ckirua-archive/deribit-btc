@@ -4,8 +4,10 @@ Environment settings for the Deribit BTC non-option public feed (`deribit-feed`)
 
 `deribit-feed` discovers active BTC non-option instruments via Deribit
 `public/get_instruments`, subscribes to per-instrument `book` / `trades` /
-`ticker` channels, and serves normalized `FeedEvent`s over length-prefixed
-MessagePack TCP on port `6003`.
+`ticker` channels plus the two BTC DVOL channels
+(`deribit_volatility_index.btc_usd`, `deribit_volatility_index.btc_usdc`),
+and serves normalized `FeedEvent`s over length-prefixed MessagePack TCP on
+port `6003`.
 
 ## Configuration
 

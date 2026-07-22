@@ -93,6 +93,19 @@ PARTITION BY toDate(toDateTime(received_at_ms / 1000))
 ORDER BY (instrument_key, received_at_ms, sequence)
 TTL toDateTime(received_at_ms / 1000) + INTERVAL 90 DAY;
 
+CREATE TABLE IF NOT EXISTS `deribit_btc`.`volatility_indexes`
+(
+    event_id String DEFAULT '',
+    received_at_ms UInt64,
+    exchange_ts_ms Nullable(UInt64),
+    index_name LowCardinality(String),
+    volatility Decimal(38, 18)
+)
+ENGINE = MergeTree
+PARTITION BY toDate(toDateTime(received_at_ms / 1000))
+ORDER BY (index_name, received_at_ms)
+TTL toDateTime(received_at_ms / 1000) + INTERVAL 365 DAY;
+
 CREATE TABLE IF NOT EXISTS `deribit_btc`.`subscription_events`
 (
     event_id String DEFAULT '',

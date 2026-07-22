@@ -55,6 +55,17 @@ fn normalizes_deribit_book_trades_and_ticker() {
     };
     assert_eq!(ctx.market, MarketKey::btc_perpetual());
     assert!(ctx.context.mark_price.is_some());
+
+    let vol = decode_frame(
+        r#"{"jsonrpc":"2.0","method":"subscription","params":{"channel":"deribit_volatility_index.btc_usd","data":{"volatility":48.25,"timestamp":1700000004,"index_name":"btc_usd"}}}"#,
+    )
+    .unwrap();
+    let events = normalize_frame(vol, &registry, 1700000103).unwrap();
+    let Some(Normalized::Event(FeedEvent::VolatilityIndex(update))) = events.first() else {
+        panic!("expected volatility index, got {events:?}");
+    };
+    assert_eq!(update.index_name, "btc_usd");
+    assert_eq!(update.volatility.to_string(), "48.25");
 }
 
 #[test]

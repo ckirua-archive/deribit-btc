@@ -30,6 +30,7 @@ pub enum DecodedPayload {
     ActiveAssetCtx(Box<ActiveAssetCtxPayload>),
     /// A valid envelope for a channel this crate does not interpret yet.
     Unknown(Value),
+    VolatilityIndex(VolatilityIndexPayload),
 }
 
 /// Compatibility alias for runtimes that call decoded envelopes inbound events.
@@ -180,6 +181,13 @@ pub struct ActiveAssetCtxPayload {
     pub time: Option<u64>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct VolatilityIndexPayload {
+    pub index_name: String,
+    pub volatility: String,
+    pub timestamp: Option<u64>,
+}
+
 /// Decode one complete text websocket frame.
 pub fn decode_frame(text: &str) -> Result<DecodedFrame, DecodeError> {
     let value: Value = serde_json::from_str(text).map_err(|error| DecodeError::InvalidJson(error.to_string()))?;
@@ -255,7 +263,7 @@ fn decode_deribit_rpc(object: &Map<String, Value>) -> Result<DecodedFrame, Decod
         .map(|m| m.instrument_name.clone())
         .unwrap_or_default();
 
-    let payload = match key.channel {
+    let payload = match &key.channel {
         FeedChannel::Book => Ok(DecodedPayload::L2Book(parse_deribit_book(
             &channel,
             &instrument,
@@ -269,6 +277,9 @@ fn decode_deribit_rpc(object: &Map<String, Value>) -> Result<DecodedFrame, Decod
         FeedChannel::Ticker => Ok(DecodedPayload::ActiveAssetCtx(Box::new(
             parse_deribit_ticker(&channel, &instrument, data)?,
         ))),
+        FeedChannel::VolatilityIndex { index_name } => Ok(DecodedPayload::VolatilityIndex(
+            parse_deribit_volatility_index(&channel, index_name, data)?,
+        )),
     }?;
     Ok(DecodedFrame { channel, data: payload })
 }
@@ -455,6 +466,14 @@ pub fn market_from_instrument_name(name: &str) -> Option<MarketKey> {
 }
 
 pub fn decode_deribit_channel(channel: &str) -> Option<SubscriptionKey> {
+    if let Some(index_name) = channel.strip_prefix("deribit_volatility_index.") {
+        if index_name.is_empty() || index_name.contains('.') {
+            return None;
+        }
+        return Some(SubscriptionKey::global(FeedChannel::VolatilityIndex {
+            index_name: index_name.to_owned(),
+        }));
+    }
     let mut parts = channel.split('.');
     let kind = parts.next()?;
     let instrument_name = parts.next()?.to_owned();
@@ -470,6 +489,33 @@ pub fn decode_deribit_channel(channel: &str) -> Option<SubscriptionKey> {
     let market = market_from_instrument_name(&instrument_name)?;
     market.validate().ok()?;
     Some(SubscriptionKey::market(market, feed_channel))
+}
+
+fn parse_deribit_volatility_index(
+    channel: &str,
+    expected_index: &str,
+    data: Value,
+) -> Result<VolatilityIndexPayload, DecodeError> {
+    let object = data
+        .as_object()
+        .ok_or_else(|| malformed(channel, "volatility index data must be an object"))?;
+    let index_name = object
+        .get("index_name")
+        .and_then(Value::as_str)
+        .unwrap_or(expected_index)
+        .to_owned();
+    if index_name.is_empty() {
+        return Err(malformed(channel, "missing index_name"));
+    }
+    let volatility = object
+        .get("volatility")
+        .and_then(wire_number_string)
+        .ok_or_else(|| malformed(channel, "missing volatility"))?;
+    Ok(VolatilityIndexPayload {
+        index_name,
+        volatility,
+        timestamp: object.get("timestamp").and_then(Value::as_u64),
+    })
 }
 
 pub(crate) fn canonicalize_subscription(value: Value) -> Result<Value, String> {
@@ -698,5 +744,25 @@ mod tests {
         assert_eq!(trades.channel, deribit_types::FeedChannel::Trades);
         let ticker = decode_deribit_channel("ticker.BTC_USDC.100ms").unwrap();
         assert_eq!(ticker.channel, deribit_types::FeedChannel::Ticker);
+        let vol = decode_deribit_channel("deribit_volatility_index.btc_usd").unwrap();
+        assert!(matches!(
+            vol.channel,
+            deribit_types::FeedChannel::VolatilityIndex { ref index_name } if index_name == "btc_usd"
+        ));
+        assert!(vol.market.is_none());
+    }
+
+    #[test]
+    fn decodes_deribit_volatility_index_notification() {
+        let frame = decode_frame(
+            r#"{"jsonrpc":"2.0","method":"subscription","params":{"channel":"deribit_volatility_index.btc_usdc","data":{"volatility":48.25,"timestamp":1619777946007,"index_name":"btc_usdc"}}}"#,
+        )
+        .expect("volatility index should decode");
+        let DecodedPayload::VolatilityIndex(payload) = frame.data else {
+            panic!("expected volatility index payload");
+        };
+        assert_eq!(payload.index_name, "btc_usdc");
+        assert_eq!(payload.volatility, "48.25");
+        assert_eq!(payload.timestamp, Some(1619777946007));
     }
 }

@@ -1482,6 +1482,12 @@ fn record_event_timestamp(event: &FeedEvent, timestamps: &mut EventTimestamps) {
             SubscriptionKey::market(value.market.clone(), FeedChannel::Trades),
             received_at_ms,
         ),
+        FeedEvent::VolatilityIndex(value) => timestamps.record_channel(
+            SubscriptionKey::global(FeedChannel::VolatilityIndex {
+                index_name: value.index_name.clone(),
+            }),
+            received_at_ms,
+        ),
         FeedEvent::SubscriptionStatus(value) => {
             timestamps.record_channel(value.key.clone(), received_at_ms);
         }
@@ -1497,6 +1503,7 @@ fn record_event_timestamp(event: &FeedEvent, timestamps: &mut EventTimestamps) {
             FeedEvent::L2BookSnapshot(value) => value.exchange_ts_ms,
             FeedEvent::L2BookDiff(value) => value.exchange_ts_ms,
             FeedEvent::Trades(value) => value.exchange_ts_ms,
+            FeedEvent::VolatilityIndex(value) => value.exchange_ts_ms,
             FeedEvent::Heartbeat(value) => value.exchange_ts_ms,
             FeedEvent::SubscriptionStatus(_)
             | FeedEvent::SymbolsSnapshot { .. }

@@ -6,8 +6,8 @@
 //! dependencies.
 
 use deribit_types::{
-    AssetCtxUpdate, FeedChannel, FeedEvent, L2BookSnapshot, MarketKey, MidsUpdate,
-    RegistryDiff, RegistryError, RegistrySnapshot, SubscriptionKey, SymbolRegistry,
+    AssetCtxUpdate, FeedChannel, FeedEvent, L2BookSnapshot, MarketKey, MidsUpdate, RegistryDiff,
+    RegistryError, RegistrySnapshot, SubscriptionKey, SymbolRegistry, BTC_VOLATILITY_INDEXES,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -282,7 +282,14 @@ fn validate_subscription(registry: &SymbolRegistry, subscription: &SubscriptionK
         (Some(market), FeedChannel::Book | FeedChannel::Trades | FeedChannel::Ticker) => {
             validate_market(registry, market)
         }
-        (None, _) => Err(RequestValidationError::InvalidSubscriptionScope),
+        (None, FeedChannel::VolatilityIndex { index_name })
+            if BTC_VOLATILITY_INDEXES
+                .iter()
+                .any(|name| *name == index_name.as_str()) =>
+        {
+            Ok(())
+        }
+        _ => Err(RequestValidationError::InvalidSubscriptionScope),
     }
 }
 

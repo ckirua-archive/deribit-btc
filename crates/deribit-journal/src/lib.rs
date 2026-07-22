@@ -24,11 +24,20 @@ pub enum StreamId {
     Contexts,
     Books,
     Trades,
+    VolatilityIndex,
     Status,
 }
 
 impl StreamId {
-    pub const ALL: [Self; 6] = [Self::Symbols, Self::Mids, Self::Contexts, Self::Books, Self::Trades, Self::Status];
+    pub const ALL: [Self; 7] = [
+        Self::Symbols,
+        Self::Mids,
+        Self::Contexts,
+        Self::Books,
+        Self::Trades,
+        Self::VolatilityIndex,
+        Self::Status,
+    ];
 
     pub const fn file_name(self) -> &'static str {
         match self {
@@ -37,6 +46,7 @@ impl StreamId {
             Self::Contexts => "feed-contexts.msgpack",
             Self::Books => "feed-books.msgpack",
             Self::Trades => "feed-trades.msgpack",
+            Self::VolatilityIndex => "feed-volatility.msgpack",
             Self::Status => "feed-status.msgpack",
         }
     }
@@ -48,6 +58,7 @@ impl StreamId {
             Self::Contexts => "feed-contexts",
             Self::Books => "feed-books",
             Self::Trades => "feed-trades",
+            Self::VolatilityIndex => "feed-volatility",
             Self::Status => "feed-status",
         }
     }
@@ -61,6 +72,7 @@ impl From<JournalSource> for StreamId {
             JournalSource::Contexts => Self::Contexts,
             JournalSource::Books => Self::Books,
             JournalSource::Trades => Self::Trades,
+            JournalSource::VolatilityIndex => Self::VolatilityIndex,
             JournalSource::Status => Self::Status,
         }
     }
@@ -74,6 +86,7 @@ impl From<StreamId> for JournalSource {
             StreamId::Contexts => Self::Contexts,
             StreamId::Books => Self::Books,
             StreamId::Trades => Self::Trades,
+            StreamId::VolatilityIndex => Self::VolatilityIndex,
             StreamId::Status => Self::Status,
         }
     }

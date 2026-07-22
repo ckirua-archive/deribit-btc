@@ -61,6 +61,16 @@ pub fn project_event(record: &JournalRecord<FeedEvent>, event_id: &str) -> Vec<P
                 )
             })
             .collect(),
+        FeedEvent::VolatilityIndex(update) => vec![row(
+            "volatility_indexes",
+            event_id,
+            json!({
+                "received_at_ms": record.received_at_ms,
+                "exchange_ts_ms": update.exchange_ts_ms,
+                "index_name": update.index_name,
+                "volatility": update.volatility.to_string(),
+            }),
+        )],
         FeedEvent::SubscriptionStatus(status) => vec![row(
             "subscription_events",
             event_id,
@@ -155,11 +165,14 @@ fn levels_json(levels: &[deribit_types::BookLevel]) -> String {
     serde_json::to_string(levels).unwrap_or_else(|_| "[]".to_owned())
 }
 
-fn channel_name(key: &SubscriptionKey) -> &'static str {
+fn channel_name(key: &SubscriptionKey) -> String {
     match &key.channel {
-        FeedChannel::Book => "book",
-        FeedChannel::Trades => "trades",
-        FeedChannel::Ticker => "ticker",
+        FeedChannel::Book => "book".to_owned(),
+        FeedChannel::Trades => "trades".to_owned(),
+        FeedChannel::Ticker => "ticker".to_owned(),
+        FeedChannel::VolatilityIndex { index_name } => {
+            format!("deribit_volatility_index.{index_name}")
+        }
     }
 }
 

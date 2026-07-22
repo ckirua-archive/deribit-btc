@@ -101,6 +101,7 @@ pub struct FeedCore {
     context_exchange_timestamps: BTreeMap<MarketKey, Option<u64>>,
     books: BTreeMap<MarketKey, BookState>,
     trades: BTreeMap<MarketKey, VecDeque<Trade>>,
+    volatility_indexes: BTreeMap<String, Price>,
     timestamps: BTreeMap<MarketKey, MarketTimestamps>,
     trade_capacity: usize,
     event_count: u64,
@@ -143,6 +144,7 @@ impl FeedCore {
             context_exchange_timestamps: BTreeMap::new(),
             books: BTreeMap::new(),
             trades: BTreeMap::new(),
+            volatility_indexes: BTreeMap::new(),
             timestamps: BTreeMap::new(),
             trade_capacity,
             event_count: 0,
@@ -180,6 +182,14 @@ impl FeedCore {
 
     pub fn mid(&self, market: &MarketKey) -> Option<Price> {
         self.mids.get(market).copied()
+    }
+
+    pub fn volatility_indexes(&self) -> &BTreeMap<String, Price> {
+        &self.volatility_indexes
+    }
+
+    pub fn volatility_index(&self, index_name: &str) -> Option<Price> {
+        self.volatility_indexes.get(index_name).copied()
     }
 
     pub fn asset_contexts(&self) -> &BTreeMap<MarketKey, AssetContextData> {
@@ -315,6 +325,21 @@ impl FeedCore {
             }
             FeedEvent::L2BookDiff(diff) => self.apply_book_diff(diff),
             FeedEvent::Trades(batch) => self.apply_trades(batch),
+            FeedEvent::VolatilityIndex(update) => {
+                self.volatility_indexes
+                    .insert(update.index_name.clone(), update.volatility);
+                self.latest_received_at_ms = Some(
+                    self.latest_received_at_ms
+                        .map_or(update.received_at_ms, |value| value.max(update.received_at_ms)),
+                );
+                if let Some(exchange_ts_ms) = update.exchange_ts_ms {
+                    self.latest_exchange_ts_ms = Some(
+                        self.latest_exchange_ts_ms
+                            .map_or(exchange_ts_ms, |value| value.max(exchange_ts_ms)),
+                    );
+                }
+                Ok(ApplyResult::Applied)
+            }
             FeedEvent::SubscriptionStatus(status) => {
                 if let Some(market) = status.key.market.as_ref() {
                     if !self.is_known(market) {

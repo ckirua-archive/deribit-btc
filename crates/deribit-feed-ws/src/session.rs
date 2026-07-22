@@ -323,16 +323,27 @@ pub type WebSocketSession<T> = SubscriptionSession<T>;
 pub type Session<T> = SubscriptionSession<T>;
 
 pub fn deribit_channel(key: &SubscriptionKey) -> Result<String, String> {
-    let market = key
-        .market
-        .as_ref()
-        .ok_or_else(|| "Deribit subscriptions require a market".to_owned())?;
-    market.validate().map_err(|e| e.to_string())?;
-    let name = &market.instrument_name;
-    Ok(match key.channel {
-        FeedChannel::Book => format!("book.{name}.none.10.100ms"),
-        FeedChannel::Trades => format!("trades.{name}.100ms"),
-        FeedChannel::Ticker => format!("ticker.{name}.100ms"),
+    Ok(match &key.channel {
+        FeedChannel::VolatilityIndex { index_name } => {
+            if index_name.trim().is_empty() {
+                return Err("volatility index_name is empty".to_owned());
+            }
+            format!("deribit_volatility_index.{index_name}")
+        }
+        FeedChannel::Book | FeedChannel::Trades | FeedChannel::Ticker => {
+            let market = key
+                .market
+                .as_ref()
+                .ok_or_else(|| "Deribit instrument subscriptions require a market".to_owned())?;
+            market.validate().map_err(|e| e.to_string())?;
+            let name = &market.instrument_name;
+            match key.channel {
+                FeedChannel::Book => format!("book.{name}.none.10.100ms"),
+                FeedChannel::Trades => format!("trades.{name}.100ms"),
+                FeedChannel::Ticker => format!("ticker.{name}.100ms"),
+                FeedChannel::VolatilityIndex { .. } => unreachable!(),
+            }
+        }
     })
 }
 
