@@ -472,13 +472,11 @@ fn validation_error(error: RequestValidationError) -> FeedError {
 
 fn event_matches(event: &FeedEvent, subscriptions: &BTreeSet<SubscriptionKey>) -> bool {
     subscriptions.iter().any(|subscription| match (&subscription.market, &subscription.channel, event) {
-        (None, FeedChannel::AllMids { dex }, FeedEvent::Mids(update)) => {
-            dex.as_deref().is_none_or(|wanted| update.market.is_hip3() && update.market.dex == wanted)
-        }
-        (None, FeedChannel::AllDexsAssetCtxs, FeedEvent::AssetCtx(_)) => true,
-        (Some(market), FeedChannel::L2Book, FeedEvent::L2BookSnapshot(snapshot)) => market == &snapshot.market,
-        (Some(market), FeedChannel::L2Book, FeedEvent::L2BookDiff(diff)) => market == &diff.market,
+        (Some(market), FeedChannel::Book, FeedEvent::L2BookSnapshot(snapshot)) => market == &snapshot.market,
+        (Some(market), FeedChannel::Book, FeedEvent::L2BookDiff(diff)) => market == &diff.market,
         (Some(market), FeedChannel::Trades, FeedEvent::Trades(batch)) => market == &batch.market,
+        (Some(market), FeedChannel::Ticker, FeedEvent::Mids(update)) => market == &update.market,
+        (Some(market), FeedChannel::Ticker, FeedEvent::AssetCtx(update)) => market == &update.market,
         _ => false,
     })
 }

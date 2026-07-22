@@ -4,7 +4,7 @@ use deribit_feed::{
 };
 use deribit_types::{
     BookLevel, FeedChannel, FeedEvent, L2BookSnapshot, MarketKey, MetadataSymbol, MidsUpdate,
-    Price, Quantity, RegistrySnapshot, SubscriptionKey, SymbolRegistry,
+    Price, Quantity, QuoteCurrency, RegistrySnapshot, SubscriptionKey, SymbolRegistry,
 };
 use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
@@ -14,10 +14,10 @@ use tokio::time::{timeout, Duration};
 
 fn fixture_snapshot() -> RegistrySnapshot {
     SymbolRegistry::complete_universe([
-        MetadataSymbol::primary_perp("HYPE", 159, 2),
-        MetadataSymbol::hype_spot(107, 2),
-        MetadataSymbol::hip3_perp("xyz", "TSLA", 1, 0, 2),
-        MetadataSymbol::hip3_perp("otherdex", "COIN", 2, 0, 2),
+        MetadataSymbol::future("BTC-PERPETUAL", QuoteCurrency::Usd, 210838, 0, 2),
+        MetadataSymbol::spot("BTC_USDC", QuoteCurrency::Usdc, 1001, 4, 2),
+        MetadataSymbol::future("BTC-25SEP26", QuoteCurrency::Usd, 123, 0, 2),
+        MetadataSymbol::future("BTC_USDC-PERPETUAL", QuoteCurrency::Usdc, 211704, 4, 1),
     ])
     .expect("fixture registry must be complete")
     .snapshot()
@@ -32,9 +32,9 @@ fn level(price: i128, size: i128) -> BookLevel {
 
 fn fixture_core() -> FeedCore {
     let mut core = FeedCore::new(fixture_snapshot()).expect("fixture core must be accepted");
-    let hype = MarketKey::hype_perp();
-    let hype_spot = MarketKey::hype_spot(107);
-    let hip3 = MarketKey::hip3_perp("xyz", "TSLA");
+    let hype = MarketKey::btc_perpetual();
+    let hype_spot = MarketKey::spot("BTC_USDC", QuoteCurrency::Usdc);
+    let hip3 = MarketKey::future("BTC-25SEP26", QuoteCurrency::Usd);
 
     for (market, mid, exchange_ts_ms, received_at_ms) in [
         (hype.clone(), 123_456, Some(7_000), 7_100),
@@ -109,12 +109,12 @@ async fn tcp_server_serves_correlated_queries_and_nonblocking_subscribed_events(
         other => panic!("unexpected symbols response: {other:?}"),
     };
     assert_eq!(symbols.symbols.len(), 4);
-    assert!(symbols.symbols.iter().any(|symbol| symbol.key == MarketKey::hype_perp()));
-    assert!(symbols.symbols.iter().any(|symbol| symbol.key == MarketKey::hype_spot(107)));
+    assert!(symbols.symbols.iter().any(|symbol| symbol.key == MarketKey::btc_perpetual()));
+    assert!(symbols.symbols.iter().any(|symbol| symbol.key == MarketKey::spot("BTC_USDC", QuoteCurrency::Usdc)));
     assert!(symbols
         .symbols
         .iter()
-        .any(|symbol| symbol.key == MarketKey::hip3_perp("xyz", "TSLA")));
+        .any(|symbol| symbol.key == MarketKey::future("BTC-25SEP26", QuoteCurrency::Usd)));
 
     let mids = request(&mut client, 3, FeedRequest::get_mids()).await;
     assert_eq!(mids.id.0, 3);
@@ -126,7 +126,7 @@ async fn tcp_server_serves_correlated_queries_and_nonblocking_subscribed_events(
     assert_eq!(
         mids.updates
             .iter()
-            .find(|update| update.market == MarketKey::hype_perp())
+            .find(|update| update.market == MarketKey::btc_perpetual())
             .expect("HYPE mid should be present")
             .mid,
         Price::new(123_456, 2)
@@ -134,19 +134,19 @@ async fn tcp_server_serves_correlated_queries_and_nonblocking_subscribed_events(
     assert!(mids
         .updates
         .iter()
-        .any(|update| update.market == MarketKey::hype_spot(107)));
+        .any(|update| update.market == MarketKey::spot("BTC_USDC", QuoteCurrency::Usdc)));
     assert!(mids
         .updates
         .iter()
-        .any(|update| update.market == MarketKey::hip3_perp("xyz", "TSLA")));
+        .any(|update| update.market == MarketKey::future("BTC-25SEP26", QuoteCurrency::Usd)));
 
-    let book = request(&mut client, 4, FeedRequest::get_book(MarketKey::hype_perp())).await;
+    let book = request(&mut client, 4, FeedRequest::get_book(MarketKey::btc_perpetual())).await;
     assert_eq!(book.id.0, 4);
     let book = match book.response {
         FeedResponse::Book(book) => book.book,
         other => panic!("unexpected book response: {other:?}"),
     };
-    assert_eq!(book.market, MarketKey::hype_perp());
+    assert_eq!(book.market, MarketKey::btc_perpetual());
     assert_eq!(book.sequence, Some(7));
     assert_eq!(book.bids, vec![level(123_400, 5)]);
     assert_eq!(book.asks, vec![level(123_500, 4)]);
@@ -162,7 +162,7 @@ async fn tcp_server_serves_correlated_queries_and_nonblocking_subscribed_events(
     assert_eq!(stats.subscriptions, 0);
 
     let unsupported = SubscriptionKey::market(
-        MarketKey::hip3_perp("xyz", "UNKNOWN"),
+        MarketKey::future("UNKNOWN-MARKET", QuoteCurrency::Usd),
         FeedChannel::Trades,
     );
     let invalid = request(&mut client, 6, FeedRequest::subscribe(unsupported)).await;
@@ -181,9 +181,10 @@ async fn tcp_server_serves_correlated_queries_and_nonblocking_subscribed_events(
     };
     assert_eq!(stats_after_invalid.subscriptions, 0);
 
-    let valid = SubscriptionKey::global(FeedChannel::AllMids {
-        dex: Some("xyz".to_owned()),
-    });
+    let valid = SubscriptionKey::market(
+        MarketKey::future("BTC-25SEP26", QuoteCurrency::Usd),
+        FeedChannel::Ticker,
+    );
     let subscribed = request(&mut client, 8, FeedRequest::subscribe(valid.clone())).await;
     assert_eq!(subscribed.id.0, 8);
     match subscribed.response {
@@ -199,7 +200,7 @@ async fn tcp_server_serves_correlated_queries_and_nonblocking_subscribed_events(
     assert_eq!(stats_after_valid.subscriptions, 1);
 
     let event = FeedEvent::Mids(MidsUpdate {
-        market: MarketKey::hip3_perp("xyz", "TSLA"),
+        market: MarketKey::future("BTC-25SEP26", QuoteCurrency::Usd),
         mid: Price::new(456_800, 2),
         exchange_ts_ms: Some(8_000),
         received_at_ms: 8_100,
@@ -212,7 +213,7 @@ async fn tcp_server_serves_correlated_queries_and_nonblocking_subscribed_events(
 
     match next_frame(&mut client).await {
         FeedFrame::Event(FeedEvent::Mids(update)) => {
-            assert_eq!(update.market, MarketKey::hip3_perp("xyz", "TSLA"));
+            assert_eq!(update.market, MarketKey::future("BTC-25SEP26", QuoteCurrency::Usd));
             assert_eq!(update.mid, Price::new(456_800, 2));
             assert_eq!(update.received_at_ms, 8_100);
         }

@@ -1,5 +1,6 @@
-use crate::identity::{AssetId, IdentityError, MarketKey, MarketKind, SymbolId};
 use crate::fixed::Price;
+use crate::identity::{AssetId, IdentityError, MarketKey, QuoteCurrency, SymbolId};
+use crate::universe::{accept_instrument, AcceptedInstrument, DeribitInstrument};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
@@ -11,13 +12,12 @@ pub struct AssetContextData {
     pub funding: Option<Price>,
 }
 
-/// Normalized metadata input. Parsing exchange JSON is intentionally outside this crate.
+/// Normalized metadata input. Parsing exchange JSON is intentionally outside this crate
+/// except for the shared [`DeribitInstrument`] filter helpers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MetadataSymbol {
     pub key: MarketKey,
-    pub dex_index: Option<u32>,
-    pub metadata_index: Option<u32>,
-    pub spot_universe_index: Option<u32>,
+    pub instrument_id: Option<u32>,
     pub size_decimals: Option<u8>,
     pub price_decimals: Option<u8>,
     pub tradeable: bool,
@@ -25,16 +25,53 @@ pub struct MetadataSymbol {
 }
 
 impl MetadataSymbol {
-    pub fn primary_perp(coin: impl Into<String>, index_in_meta: u32, size_decimals: u8) -> Self {
-        Self { key: MarketKey::primary_perp(coin), dex_index: None, metadata_index: Some(index_in_meta), spot_universe_index: None, size_decimals: Some(size_decimals), price_decimals: None, tradeable: true, delisted: false }
+    pub fn future(
+        instrument_name: impl Into<String>,
+        quote: QuoteCurrency,
+        instrument_id: u32,
+        size_decimals: u8,
+        price_decimals: u8,
+    ) -> Self {
+        Self {
+            key: MarketKey::future(instrument_name, quote),
+            instrument_id: Some(instrument_id),
+            size_decimals: Some(size_decimals),
+            price_decimals: Some(price_decimals),
+            tradeable: true,
+            delisted: false,
+        }
     }
-    pub fn hype_perp(index_in_meta: u32, size_decimals: u8) -> Self { Self::primary_perp("HYPE", index_in_meta, size_decimals) }
-    pub fn spot(coin: impl Into<String>, spot_universe_index: u32, size_decimals: u8) -> Self {
-        Self { key: MarketKey::spot(coin), dex_index: None, metadata_index: None, spot_universe_index: Some(spot_universe_index), size_decimals: Some(size_decimals), price_decimals: None, tradeable: true, delisted: false }
+
+    pub fn spot(
+        instrument_name: impl Into<String>,
+        quote: QuoteCurrency,
+        instrument_id: u32,
+        size_decimals: u8,
+        price_decimals: u8,
+    ) -> Self {
+        Self {
+            key: MarketKey::spot(instrument_name, quote),
+            instrument_id: Some(instrument_id),
+            size_decimals: Some(size_decimals),
+            price_decimals: Some(price_decimals),
+            tradeable: true,
+            delisted: false,
+        }
     }
-    pub fn hype_spot(spot_universe_index: u32, size_decimals: u8) -> Self { Self::spot(format!("@{spot_universe_index}"), spot_universe_index, size_decimals) }
-    pub fn hip3_perp(dex: impl Into<String>, coin: impl Into<String>, dex_index: u32, index_in_meta: u32, size_decimals: u8) -> Self {
-        Self { key: MarketKey::hip3_perp(dex, coin), dex_index: Some(dex_index), metadata_index: Some(index_in_meta), spot_universe_index: None, size_decimals: Some(size_decimals), price_decimals: None, tradeable: true, delisted: false }
+
+    pub fn from_accepted(accepted: &AcceptedInstrument, size_decimals: u8, price_decimals: u8) -> Self {
+        Self {
+            key: MarketKey::new(
+                accepted.instrument_name.clone(),
+                accepted.kind,
+                accepted.quote,
+            ),
+            instrument_id: accepted.instrument_id,
+            size_decimals: Some(size_decimals),
+            price_decimals: Some(price_decimals),
+            tradeable: true,
+            delisted: false,
+        }
     }
 }
 
@@ -43,8 +80,7 @@ pub struct Symbol {
     pub key: MarketKey,
     pub id: SymbolId,
     pub asset_id: AssetId,
-    pub dex_index: Option<u32>,
-    pub metadata_index: u32,
+    pub instrument_id: u32,
     pub size_decimals: u8,
     pub price_decimals: Option<u8>,
     pub tradeable: bool,
@@ -52,7 +88,11 @@ pub struct Symbol {
     pub latest_context: Option<AssetContextData>,
 }
 
-impl Symbol { pub fn is_active(&self) -> bool { self.tradeable && !self.delisted } }
+impl Symbol {
+    pub fn is_active(&self) -> bool {
+        self.tradeable && !self.delisted
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RegistrySnapshot {
@@ -67,14 +107,15 @@ pub struct RegistryDiff {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SymbolChange { pub before: Symbol, pub after: Symbol }
+pub struct SymbolChange {
+    pub before: Symbol,
+    pub after: Symbol,
+}
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum RegistryError {
-    #[error("required HYPE perpetual is missing")]
-    MissingHypePerp,
-    #[error("required HYPE spot is missing")]
-    MissingHypeSpot,
+    #[error("required BTC-PERPETUAL is missing")]
+    MissingBtcPerpetual,
     #[error("invalid metadata identity for {key}: {reason}")]
     InvalidIdentity { key: String, reason: String },
     #[error("duplicate market identity: {0}")]
@@ -88,7 +129,9 @@ pub enum RegistryError {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct SymbolRegistry { symbols: Vec<Symbol> }
+pub struct SymbolRegistry {
+    symbols: Vec<Symbol>,
+}
 
 impl SymbolRegistry {
     pub fn new(symbols: Vec<Symbol>) -> Result<Self, RegistryError> {
@@ -102,76 +145,152 @@ impl SymbolRegistry {
         Self::from_metadata_with_previous(entries, None)
     }
 
-    pub fn from_metadata_with_previous(entries: impl IntoIterator<Item = MetadataSymbol>, previous: Option<&Self>) -> Result<Self, RegistryError> {
+    pub fn from_instruments(
+        rows: impl IntoIterator<Item = DeribitInstrument>,
+    ) -> Result<Self, RegistryError> {
+        let entries = rows.into_iter().filter_map(|row| {
+            let accepted = accept_instrument(&row).ok()?;
+            let price_decimals = decimals_from_tick(row.tick_size).unwrap_or(2);
+            let size_decimals = decimals_from_tick(row.min_trade_amount.or(row.contract_size)).unwrap_or(4);
+            Some(MetadataSymbol::from_accepted(&accepted, size_decimals, price_decimals))
+        });
+        Self::from_metadata(entries)
+    }
+
+    pub fn from_metadata_with_previous(
+        entries: impl IntoIterator<Item = MetadataSymbol>,
+        previous: Option<&Self>,
+    ) -> Result<Self, RegistryError> {
         let mut normalized = Vec::new();
         for entry in entries {
             let key_string = entry.key.canonical_name();
-            if entry.key.kind == MarketKind::Perp && entry.key.dex.is_empty() && entry.dex_index.is_some() {
-                return Err(RegistryError::InvalidIdentity { key: key_string, reason: IdentityError::EmptyDex.to_string() });
+            if entry.delisted {
+                continue;
             }
-            // Delisted markets and unrelated primary/spot instruments are not part of Feed 0.
-            if entry.delisted { continue; }
-            if entry.key.is_primary_perp() && entry.key.coin != "HYPE" { continue; }
-            if entry.key.is_spot() && entry.key.coin != "@107" { continue; }
-            entry.key.validate().map_err(|e| RegistryError::InvalidIdentity { key: key_string.clone(), reason: e.to_string() })?;
-            let metadata_index = if entry.key.kind == MarketKind::Spot {
-                entry.spot_universe_index.ok_or_else(|| RegistryError::InvalidIdentity { key: key_string.clone(), reason: IdentityError::MissingSpotUniverseIndex.to_string() })?
-            } else {
-                entry.metadata_index.ok_or_else(|| RegistryError::InvalidIdentity { key: key_string.clone(), reason: IdentityError::MissingMetadataIndex.to_string() })?
-            };
-            if entry.key.is_hip3() && entry.dex_index.is_none() {
-                return Err(RegistryError::InvalidIdentity { key: key_string, reason: IdentityError::MissingDexIndex.to_string() });
-            }
-            let size_decimals = entry.size_decimals.ok_or_else(|| RegistryError::InvalidIdentity { key: key_string.clone(), reason: "size decimals are missing".into() })?;
-            let asset_id = if entry.key.kind == MarketKind::Spot {
-                AssetId::checked_spot(metadata_index)
-            } else if let Some(dex_index) = entry.dex_index {
-                AssetId::checked_hip3_perp(dex_index, metadata_index)
-            } else { Some(AssetId::primary_perp(metadata_index)) };
-            let asset_id = asset_id.ok_or_else(|| RegistryError::AssetOverflow(entry.key.clone()))?;
-            let id = previous.and_then(|old| old.lookup(&entry.key).map(|s| s.id)).unwrap_or(SymbolId(0));
-            normalized.push((entry, metadata_index, asset_id, id, size_decimals));
+            entry.key.validate().map_err(|e| RegistryError::InvalidIdentity {
+                key: key_string.clone(),
+                reason: e.to_string(),
+            })?;
+            let instrument_id = entry.instrument_id.ok_or_else(|| RegistryError::InvalidIdentity {
+                key: key_string.clone(),
+                reason: IdentityError::MissingInstrumentId.to_string(),
+            })?;
+            let size_decimals = entry.size_decimals.ok_or_else(|| RegistryError::InvalidIdentity {
+                key: key_string.clone(),
+                reason: "size decimals are missing".into(),
+            })?;
+            let asset_id = AssetId::from_instrument_id(instrument_id);
+            let id = previous
+                .and_then(|old| old.lookup(&entry.key).map(|s| s.id))
+                .unwrap_or(SymbolId(0));
+            normalized.push((entry, instrument_id, asset_id, id, size_decimals));
         }
         normalized.sort_by(|a, b| a.0.key.cmp(&b.0.key));
-        let mut next_id = previous.map(|p| p.symbols.iter().map(|s| s.id.0).max().unwrap_or(0) + 1).unwrap_or(1);
-        let symbols = normalized.into_iter().map(|(entry, metadata_index, asset_id, old_id, size_decimals)| {
-            let id = if old_id.0 == 0 { let result = SymbolId(next_id); next_id += 1; result } else { old_id };
-            Symbol { key: entry.key, id, asset_id, dex_index: entry.dex_index, metadata_index, size_decimals, price_decimals: entry.price_decimals, tradeable: entry.tradeable, delisted: entry.delisted, latest_context: None }
-        }).collect();
+        let mut next_id = previous
+            .map(|p| p.symbols.iter().map(|s| s.id.0).max().unwrap_or(0) + 1)
+            .unwrap_or(1);
+        let symbols = normalized
+            .into_iter()
+            .map(|(entry, instrument_id, asset_id, old_id, size_decimals)| {
+                let id = if old_id.0 == 0 {
+                    let result = SymbolId(next_id);
+                    next_id += 1;
+                    result
+                } else {
+                    old_id
+                };
+                Symbol {
+                    key: entry.key,
+                    id,
+                    asset_id,
+                    instrument_id,
+                    size_decimals,
+                    price_decimals: entry.price_decimals,
+                    tradeable: entry.tradeable,
+                    delisted: entry.delisted,
+                    latest_context: None,
+                }
+            })
+            .collect();
         let registry = Self::new(symbols)?;
         registry.validate_required_universe()?;
         Ok(registry)
     }
 
-    pub fn complete_universe(entries: impl IntoIterator<Item = MetadataSymbol>) -> Result<Self, RegistryError> { Self::from_metadata(entries) }
-    pub fn build_complete_universe(entries: impl IntoIterator<Item = MetadataSymbol>) -> Result<Self, RegistryError> { Self::from_metadata(entries) }
+    pub fn complete_universe(
+        entries: impl IntoIterator<Item = MetadataSymbol>,
+    ) -> Result<Self, RegistryError> {
+        Self::from_metadata(entries)
+    }
 
-    pub fn snapshot(&self) -> RegistrySnapshot { RegistrySnapshot { symbols: self.symbols.clone() } }
-    pub fn symbols(&self) -> &[Symbol] { &self.symbols }
-    pub fn len(&self) -> usize { self.symbols.len() }
-    pub fn is_empty(&self) -> bool { self.symbols.is_empty() }
-    pub fn lookup(&self, key: &MarketKey) -> Option<&Symbol> { self.symbols.binary_search_by(|s| s.key.cmp(key)).ok().map(|i| &self.symbols[i]) }
-    pub fn by_asset_id(&self, id: AssetId) -> Option<&Symbol> { self.symbols.iter().find(|s| s.asset_id == id) }
-    pub fn lookup_asset(&self, id: AssetId) -> Option<&Symbol> { self.by_asset_id(id) }
-    pub fn lookup_coin(&self, kind: MarketKind, dex: &str, coin: &str) -> Option<&Symbol> { self.lookup(&MarketKey::new(kind, dex, coin)) }
-    pub fn validate(&self) -> Result<(), RegistryError> { self.validate_integrity().and_then(|_| self.validate_required_universe()) }
+    pub fn build_complete_universe(
+        entries: impl IntoIterator<Item = MetadataSymbol>,
+    ) -> Result<Self, RegistryError> {
+        Self::from_metadata(entries)
+    }
+
+    pub fn snapshot(&self) -> RegistrySnapshot {
+        RegistrySnapshot {
+            symbols: self.symbols.clone(),
+        }
+    }
+    pub fn symbols(&self) -> &[Symbol] {
+        &self.symbols
+    }
+    pub fn len(&self) -> usize {
+        self.symbols.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.symbols.is_empty()
+    }
+    pub fn lookup(&self, key: &MarketKey) -> Option<&Symbol> {
+        self.symbols
+            .binary_search_by(|s| s.key.cmp(key))
+            .ok()
+            .map(|i| &self.symbols[i])
+    }
+    pub fn by_asset_id(&self, id: AssetId) -> Option<&Symbol> {
+        self.symbols.iter().find(|s| s.asset_id == id)
+    }
+    pub fn lookup_asset(&self, id: AssetId) -> Option<&Symbol> {
+        self.by_asset_id(id)
+    }
+    pub fn lookup_instrument(&self, instrument_name: &str) -> Option<&Symbol> {
+        self.symbols
+            .iter()
+            .find(|s| s.key.instrument_name == instrument_name)
+    }
+    pub fn validate(&self) -> Result<(), RegistryError> {
+        self.validate_integrity()
+            .and_then(|_| self.validate_required_universe())
+    }
 
     fn validate_integrity(&self) -> Result<(), RegistryError> {
-        let mut keys = BTreeSet::new(); let mut assets = BTreeSet::new(); let mut ids = BTreeSet::new();
+        let mut keys = BTreeSet::new();
+        let mut assets = BTreeSet::new();
+        let mut ids = BTreeSet::new();
         for symbol in &self.symbols {
-            symbol.key.validate().map_err(|e| RegistryError::InvalidIdentity { key: symbol.key.canonical_name(), reason: e.to_string() })?;
-            if !keys.insert(symbol.key.clone()) { return Err(RegistryError::DuplicateMarket(symbol.key.clone())); }
-            if !assets.insert(symbol.asset_id) { return Err(RegistryError::DuplicateAsset(symbol.asset_id)); }
-            if !ids.insert(symbol.id) { return Err(RegistryError::DuplicateSymbol(symbol.id)); }
-            if symbol.key.is_hip3() && symbol.dex_index.is_none() { return Err(RegistryError::InvalidIdentity { key: symbol.key.canonical_name(), reason: IdentityError::MissingDexIndex.to_string() }); }
+            symbol.key.validate().map_err(|e| RegistryError::InvalidIdentity {
+                key: symbol.key.canonical_name(),
+                reason: e.to_string(),
+            })?;
+            if !keys.insert(symbol.key.clone()) {
+                return Err(RegistryError::DuplicateMarket(symbol.key.clone()));
+            }
+            if !assets.insert(symbol.asset_id) {
+                return Err(RegistryError::DuplicateAsset(symbol.asset_id));
+            }
+            if !ids.insert(symbol.id) {
+                return Err(RegistryError::DuplicateSymbol(symbol.id));
+            }
         }
         Ok(())
     }
 
     pub fn validate_required_universe(&self) -> Result<(), RegistryError> {
-        if self.lookup(&MarketKey::hype_perp()).is_none() { return Err(RegistryError::MissingHypePerp); }
-        let spot = self.symbols.iter().find(|s| s.key.kind == MarketKind::Spot && s.key.dex.is_empty() && s.key.coin == "@107");
-        if spot.is_none() { return Err(RegistryError::MissingHypeSpot); }
+        if self.lookup(&MarketKey::btc_perpetual()).is_none() {
+            return Err(RegistryError::MissingBtcPerpetual);
+        }
         Ok(())
     }
 
@@ -179,9 +298,122 @@ impl SymbolRegistry {
         let old: BTreeMap<_, _> = previous.symbols.iter().map(|s| (&s.key, s)).collect();
         let new: BTreeMap<_, _> = current.symbols.iter().map(|s| (&s.key, s)).collect();
         let mut diff = RegistryDiff::default();
-        for (key, symbol) in &new { if let Some(before) = old.get(key) { if *before != *symbol { diff.changed.push(SymbolChange { before: (*before).clone(), after: (*symbol).clone() }); } } else { diff.added.push((*symbol).clone()); } }
-        for (key, symbol) in &old { if !new.contains_key(key) { diff.removed.push((*symbol).clone()); } }
-        diff.added.sort_by(|a,b| a.key.cmp(&b.key)); diff.removed.sort_by(|a,b| a.key.cmp(&b.key)); diff.changed.sort_by(|a,b| a.after.key.cmp(&b.after.key));
+        for (key, symbol) in &new {
+            if let Some(before) = old.get(key) {
+                if *before != *symbol {
+                    diff.changed.push(SymbolChange {
+                        before: (*before).clone(),
+                        after: (*symbol).clone(),
+                    });
+                }
+            } else {
+                diff.added.push((*symbol).clone());
+            }
+        }
+        for (key, symbol) in &old {
+            if !new.contains_key(key) {
+                diff.removed.push((*symbol).clone());
+            }
+        }
+        diff.added.sort_by(|a, b| a.key.cmp(&b.key));
+        diff.removed.sort_by(|a, b| a.key.cmp(&b.key));
+        diff.changed
+            .sort_by(|a, b| a.after.key.cmp(&b.after.key));
         diff
+    }
+}
+
+fn decimals_from_tick(tick: Option<f64>) -> Option<u8> {
+    let tick = tick.filter(|v| v.is_finite() && *v > 0.0)?;
+    let s = format!("{tick:.12}").trim_end_matches('0').to_owned();
+    if let Some((_, frac)) = s.split_once('.') {
+        Some(frac.len() as u8)
+    } else {
+        Some(0)
+    }
+}
+
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+    use crate::universe::DeribitInstrument;
+
+    fn sample_entries() -> Vec<MetadataSymbol> {
+        vec![
+            MetadataSymbol::future("BTC-PERPETUAL", QuoteCurrency::Usd, 210838, 0, 1),
+            MetadataSymbol::future("BTC_USDC-PERPETUAL", QuoteCurrency::Usdc, 211704, 4, 1),
+            MetadataSymbol::spot("BTC_USDC", QuoteCurrency::Usdc, 1001, 4, 2),
+            MetadataSymbol::spot("BTC_USDT", QuoteCurrency::Usdt, 1002, 4, 2),
+            MetadataSymbol::spot("BTC_USDE", QuoteCurrency::Usde, 1003, 4, 2),
+        ]
+    }
+
+    #[test]
+    fn registry_assigns_instrument_ids_and_requires_btc_perp() {
+        let registry = SymbolRegistry::from_metadata(sample_entries()).unwrap();
+        assert_eq!(
+            registry.lookup(&MarketKey::btc_perpetual()).unwrap().asset_id,
+            AssetId(210838)
+        );
+        assert_eq!(registry.len(), 5);
+        assert!(matches!(
+            SymbolRegistry::from_metadata(vec![MetadataSymbol::spot(
+                "BTC_USDC",
+                QuoteCurrency::Usdc,
+                1001,
+                4,
+                2
+            )]),
+            Err(RegistryError::MissingBtcPerpetual)
+        ));
+    }
+
+    #[test]
+    fn from_instruments_applies_universe_filter() {
+        let rows = vec![
+            DeribitInstrument {
+                instrument_name: "BTC-PERPETUAL".into(),
+                kind: "future".into(),
+                base_currency: Some("BTC".into()),
+                quote_currency: Some("USD".into()),
+                settlement_currency: Some("BTC".into()),
+                is_active: Some(true),
+                instrument_id: Some(210838),
+                tick_size: Some(0.5),
+                min_trade_amount: Some(10.0),
+                contract_size: Some(10.0),
+                price_index: None,
+            },
+            DeribitInstrument {
+                instrument_name: "ETH_BTC".into(),
+                kind: "spot".into(),
+                base_currency: Some("ETH".into()),
+                quote_currency: Some("BTC".into()),
+                settlement_currency: Some("BTC".into()),
+                is_active: Some(true),
+                instrument_id: Some(99),
+                tick_size: Some(0.0001),
+                min_trade_amount: Some(0.001),
+                contract_size: None,
+                price_index: None,
+            },
+            DeribitInstrument {
+                instrument_name: "BTC-25SEP26-100000-C".into(),
+                kind: "option".into(),
+                base_currency: Some("BTC".into()),
+                quote_currency: Some("USD".into()),
+                settlement_currency: Some("BTC".into()),
+                is_active: Some(true),
+                instrument_id: Some(88),
+                tick_size: Some(0.5),
+                min_trade_amount: Some(0.1),
+                contract_size: None,
+                price_index: None,
+            },
+        ];
+        let registry = SymbolRegistry::from_instruments(rows).unwrap();
+        assert_eq!(registry.len(), 1);
+        assert!(registry.lookup_instrument("BTC-PERPETUAL").is_some());
+        assert!(registry.lookup_instrument("ETH_BTC").is_none());
     }
 }

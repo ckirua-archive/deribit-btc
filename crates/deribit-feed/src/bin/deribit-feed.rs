@@ -896,65 +896,18 @@ async fn send_slot_requests_interleaved(
     Ok((report, inbound))
 }
 
-fn ack_market(raw_coin: &str, active_context: bool) -> Option<MarketKey> {
-    if raw_coin.trim() != raw_coin
-        || raw_coin.is_empty()
-        || raw_coin.chars().any(char::is_whitespace)
-    {
-        return None;
-    }
-    match raw_coin.split_once(':') {
-        Some((dex, coin)) if !dex.is_empty() && !coin.is_empty() && !coin.contains(':') => {
-            Some(MarketKey::hip3_perp(dex.to_owned(), coin.to_owned()))
-        }
-        Some(_) => None,
-        None if !active_context && raw_coin.starts_with('@') => {
-            Some(MarketKey::spot(raw_coin.to_owned()))
-        }
-        None if !raw_coin.starts_with('@') => Some(MarketKey::primary_perp(raw_coin.to_owned())),
-        None => None,
-    }
-}
-
 fn ack_key(raw: &str) -> Option<SubscriptionKey> {
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
     let data = value.get("data")?;
-    let subscription = data.get("subscription")?.as_object()?;
-    match subscription.get("type")?.as_str()? {
-        "allMids" => {
-            let dex = match subscription.get("dex") {
-                None => None,
-                Some(serde_json::Value::String(value))
-                    if !value.trim().is_empty() && !value.contains(':') =>
-                {
-                    Some(value.clone())
-                }
-                _ => return None,
-            };
-            if subscription.len() != if dex.is_some() { 2 } else { 1 } {
-                return None;
-            }
-            Some(SubscriptionKey::global(FeedChannel::AllMids { dex }))
-        }
-        "allDexsAssetCtxs" if subscription.len() == 1 => {
-            Some(SubscriptionKey::global(FeedChannel::AllDexsAssetCtxs))
-        }
-        "activeAssetCtx" | "l2Book" | "trades" => {
-            let channel_name = subscription.get("type")?.as_str()?;
-            let market = ack_market(
-                subscription.get("coin")?.as_str()?,
-                channel_name == "activeAssetCtx",
-            )?;
-            let channel = match channel_name {
-                "activeAssetCtx" => FeedChannel::ActiveAssetCtx,
-                "l2Book" => FeedChannel::L2Book,
-                "trades" => FeedChannel::Trades,
-                _ => return None,
-            };
-            Some(SubscriptionKey::market(market, channel))
-        }
-        _ => None,
+    let subscription = data.get("subscription")?;
+    if let Some(channel) = subscription.as_str() {
+        return deribit_feed_ws::decode_deribit_channel(channel);
     }
+    subscription
+        .as_object()
+        .and_then(|object| object.get("channel"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(deribit_feed_ws::decode_deribit_channel)
 }
 
 fn log_inbound_websocket_error(
@@ -1507,35 +1460,22 @@ fn record_event_timestamp(event: &FeedEvent, timestamps: &mut EventTimestamps) {
     match event {
         FeedEvent::Mids(value) => {
             timestamps.record_channel(
-                SubscriptionKey::global(FeedChannel::AllMids { dex: None }),
-                received_at_ms,
-            );
-            // HIP-3 metadata also creates dex-specific allMids subscriptions.
-            timestamps.record_channel(
-                SubscriptionKey::global(FeedChannel::AllMids {
-                    dex: Some(value.market.dex.clone()),
-                }),
+                SubscriptionKey::market(value.market.clone(), FeedChannel::Ticker),
                 received_at_ms,
             );
         }
         FeedEvent::AssetCtx(value) => {
             timestamps.record_channel(
-                SubscriptionKey::market(value.market.clone(), FeedChannel::ActiveAssetCtx),
-                received_at_ms,
-            );
-            // allDexsAssetCtxs carries the same normalized event shape, so
-            // retain a timestamp for its global desired subscription too.
-            timestamps.record_channel(
-                SubscriptionKey::global(FeedChannel::AllDexsAssetCtxs),
+                SubscriptionKey::market(value.market.clone(), FeedChannel::Ticker),
                 received_at_ms,
             );
         }
         FeedEvent::L2BookSnapshot(value) => timestamps.record_channel(
-            SubscriptionKey::market(value.market.clone(), FeedChannel::L2Book),
+            SubscriptionKey::market(value.market.clone(), FeedChannel::Book),
             received_at_ms,
         ),
         FeedEvent::L2BookDiff(value) => timestamps.record_channel(
-            SubscriptionKey::market(value.market.clone(), FeedChannel::L2Book),
+            SubscriptionKey::market(value.market.clone(), FeedChannel::Book),
             received_at_ms,
         ),
         FeedEvent::Trades(value) => timestamps.record_channel(

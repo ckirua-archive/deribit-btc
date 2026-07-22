@@ -416,10 +416,9 @@ impl ClickHouseWriter {
                     symbol_id: symbol.id.0,
                     asset_id: symbol.asset_id.0,
                     market_kind: symbol.key.kind.to_string(),
-                    dex: symbol.key.dex.clone(),
-                    coin: symbol.key.coin.clone(),
-                    dex_index: symbol.dex_index,
-                    metadata_index: symbol.metadata_index,
+                    instrument_name: symbol.key.instrument_name.clone(),
+                    quote: symbol.key.quote.as_str().to_owned(),
+                    instrument_id: symbol.instrument_id,
                     size_decimals: symbol.size_decimals,
                     price_decimals: symbol.price_decimals,
                     tradeable: symbol.tradeable,
@@ -693,10 +692,9 @@ struct InstrumentRow {
     symbol_id: u64,
     asset_id: u32,
     market_kind: String,
-    dex: String,
-    coin: String,
-    dex_index: Option<u32>,
-    metadata_index: u32,
+    instrument_name: String,
+    quote: String,
+    instrument_id: u32,
     size_decimals: u8,
     price_decimals: Option<u8>,
     tradeable: bool,
@@ -709,24 +707,11 @@ impl InstrumentRow {
         symbol: &MetadataSymbol,
         observed_at_ms: u64,
     ) -> Result<Self, ClickHouseError> {
-        let metadata_index = symbol
-            .metadata_index
-            .or(symbol.spot_universe_index)
-            .ok_or_else(|| ClickHouseError::InvalidMetadata {
-                instrument: symbol.key.to_string(),
-                reason: "metadata or spot universe index is missing",
-            })?;
-        let asset_id = if symbol.key.is_spot() {
-            AssetId::checked_spot(metadata_index)
-        } else if let Some(dex_index) = symbol.dex_index {
-            AssetId::checked_hip3_perp(dex_index, metadata_index)
-        } else {
-            Some(AssetId::primary_perp(metadata_index))
-        }
-        .ok_or_else(|| ClickHouseError::InvalidMetadata {
+        let instrument_id = symbol.instrument_id.ok_or_else(|| ClickHouseError::InvalidMetadata {
             instrument: symbol.key.to_string(),
-            reason: "asset ID overflow",
+            reason: "instrument_id is missing",
         })?;
+        let asset_id = AssetId::from_instrument_id(instrument_id);
         let size_decimals = symbol
             .size_decimals
             .ok_or_else(|| ClickHouseError::InvalidMetadata {
@@ -738,10 +723,9 @@ impl InstrumentRow {
             symbol_id: u64::from(asset_id.0),
             asset_id: asset_id.0,
             market_kind: symbol.key.kind.to_string(),
-            dex: symbol.key.dex.clone(),
-            coin: symbol.key.coin.clone(),
-            dex_index: symbol.dex_index,
-            metadata_index,
+            instrument_name: symbol.key.instrument_name.clone(),
+            quote: symbol.key.quote.as_str().to_owned(),
+            instrument_id,
             size_decimals,
             price_decimals: symbol.price_decimals,
             tradeable: symbol.tradeable,
@@ -759,8 +743,8 @@ struct EventRow {
     exchange_ts_ms: Option<u64>,
     source: String,
     market_kind: String,
-    dex: String,
-    coin: String,
+    instrument_name: String,
+    quote: String,
     payload: String,
 }
 
@@ -849,12 +833,12 @@ fn now_ms() -> u64 {
 impl EventRow {
     fn from_record_with_id(record: &JournalRecord<FeedEvent>, event_id: String) -> Self {
         let market = record.market.clone();
-        let (market_kind, dex, coin) = market
+        let (market_kind, instrument_name, quote) = market
             .map(|key| {
                 (
                     format!("{:?}", key.kind).to_ascii_lowercase(),
-                    key.dex,
-                    key.coin,
+                    key.instrument_name,
+                    key.quote.as_str().to_owned(),
                 )
             })
             .unwrap_or_else(|| (String::new(), String::new(), String::new()));
@@ -864,8 +848,8 @@ impl EventRow {
             exchange_ts_ms: record.exchange_ts_ms,
             source: format!("{:?}", record.source).to_ascii_lowercase(),
             market_kind,
-            dex,
-            coin,
+            instrument_name,
+            quote,
             payload: serde_json::to_string(&record.payload).unwrap_or_else(|_| "null".to_owned()),
         }
     }
@@ -1344,9 +1328,9 @@ mod tests {
             received_at_ms: 10,
             exchange_ts_ms: Some(9),
             source: JournalSource::Mids,
-            market: Some(MarketKey::hype_perp()),
+            market: Some(MarketKey::btc_perpetual()),
             payload: FeedEvent::Mids(MidsUpdate {
-                market: MarketKey::hype_perp(),
+                market: MarketKey::btc_perpetual(),
                 mid: Price::new(10735, 2),
                 exchange_ts_ms: Some(9),
                 received_at_ms: 10,
@@ -1356,8 +1340,8 @@ mod tests {
         assert!(!row.event_id.is_empty());
         assert_eq!(row.event_id, event_id_for_record(&record));
         assert_eq!(row.source, "mids");
-        assert_eq!(row.market_kind, "perp");
-        assert_eq!(row.coin, "HYPE");
+        assert_eq!(row.market_kind, "future");
+        assert_eq!(row.instrument_name, "BTC-PERPETUAL");
         assert!(row.payload.contains("107.35"));
     }
 
@@ -1449,7 +1433,7 @@ mod tests {
             .await
             .unwrap_or_else(|_| panic!("ClickHouse writer connection failed"));
         let base_ms = now_ms();
-        let market = MarketKey::hype_perp();
+        let market = MarketKey::btc_perpetual();
         let mids_record = JournalRecord::new(
             base_ms,
             Some(base_ms.saturating_sub(1)),

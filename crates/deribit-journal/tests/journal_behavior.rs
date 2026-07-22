@@ -38,7 +38,7 @@ async fn writer_round_trips_named_messagepack_records() {
         1_700_000_000_123,
         Some(1_700_000_000_000),
         JournalSource::Trades,
-        Some(MarketKey::hip3_perp("dex", "COIN")),
+        Some(MarketKey::btc_perpetual()),
         SamplePayload { name: "trade".to_owned(), value: 42 },
     );
     let config = JournalConfig {
