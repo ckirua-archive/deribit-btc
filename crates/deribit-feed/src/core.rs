@@ -102,6 +102,7 @@ pub struct FeedCore {
     books: BTreeMap<MarketKey, BookState>,
     trades: BTreeMap<MarketKey, VecDeque<Trade>>,
     volatility_indexes: BTreeMap<String, Price>,
+    perpetuals: BTreeMap<MarketKey, (Price, Price)>,
     timestamps: BTreeMap<MarketKey, MarketTimestamps>,
     trade_capacity: usize,
     event_count: u64,
@@ -145,6 +146,7 @@ impl FeedCore {
             books: BTreeMap::new(),
             trades: BTreeMap::new(),
             volatility_indexes: BTreeMap::new(),
+            perpetuals: BTreeMap::new(),
             timestamps: BTreeMap::new(),
             trade_capacity,
             event_count: 0,
@@ -190,6 +192,14 @@ impl FeedCore {
 
     pub fn volatility_index(&self, index_name: &str) -> Option<Price> {
         self.volatility_indexes.get(index_name).copied()
+    }
+
+    pub fn perpetuals(&self) -> &BTreeMap<MarketKey, (Price, Price)> {
+        &self.perpetuals
+    }
+
+    pub fn perpetual(&self, market: &MarketKey) -> Option<(Price, Price)> {
+        self.perpetuals.get(market).copied()
     }
 
     pub fn asset_contexts(&self) -> &BTreeMap<MarketKey, AssetContextData> {
@@ -328,6 +338,30 @@ impl FeedCore {
             FeedEvent::VolatilityIndex(update) => {
                 self.volatility_indexes
                     .insert(update.index_name.clone(), update.volatility);
+                self.latest_received_at_ms = Some(
+                    self.latest_received_at_ms
+                        .map_or(update.received_at_ms, |value| value.max(update.received_at_ms)),
+                );
+                if let Some(exchange_ts_ms) = update.exchange_ts_ms {
+                    self.latest_exchange_ts_ms = Some(
+                        self.latest_exchange_ts_ms
+                            .map_or(exchange_ts_ms, |value| value.max(exchange_ts_ms)),
+                    );
+                }
+                Ok(ApplyResult::Applied)
+            }
+            FeedEvent::Perpetual(update) => {
+                if !self.is_known(&update.market) {
+                    return Ok(self.unknown_market(update.market));
+                }
+                self.perpetuals.insert(
+                    update.market.clone(),
+                    (update.interest, update.index_price),
+                );
+                self.touch(&update.market, update.received_at_ms, update.exchange_ts_ms);
+                Ok(ApplyResult::Applied)
+            }
+            FeedEvent::InstrumentState(update) => {
                 self.latest_received_at_ms = Some(
                     self.latest_received_at_ms
                         .map_or(update.received_at_ms, |value| value.max(update.received_at_ms)),
@@ -485,6 +519,7 @@ impl FeedCore {
         self.context_exchange_timestamps.retain(|market, _| known(market));
         self.books.retain(|market, _| known(market));
         self.trades.retain(|market, _| known(market));
+        self.perpetuals.retain(|market, _| known(market));
         self.timestamps.retain(|market, _| known(market));
     }
 

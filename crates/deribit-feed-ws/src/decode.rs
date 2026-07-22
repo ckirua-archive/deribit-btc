@@ -31,6 +31,8 @@ pub enum DecodedPayload {
     /// A valid envelope for a channel this crate does not interpret yet.
     Unknown(Value),
     VolatilityIndex(VolatilityIndexPayload),
+    Perpetual(PerpetualPayload),
+    InstrumentState(InstrumentStatePayload),
 }
 
 /// Compatibility alias for runtimes that call decoded envelopes inbound events.
@@ -188,6 +190,23 @@ pub struct VolatilityIndexPayload {
     pub timestamp: Option<u64>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct PerpetualPayload {
+    pub instrument_name: String,
+    pub interest: String,
+    pub index_price: String,
+    pub timestamp: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstrumentStatePayload {
+    pub kind: String,
+    pub currency: String,
+    pub instrument_name: String,
+    pub state: String,
+    pub timestamp: Option<u64>,
+}
+
 /// Decode one complete text websocket frame.
 pub fn decode_frame(text: &str) -> Result<DecodedFrame, DecodeError> {
     let value: Value = serde_json::from_str(text).map_err(|error| DecodeError::InvalidJson(error.to_string()))?;
@@ -277,9 +296,19 @@ fn decode_deribit_rpc(object: &Map<String, Value>) -> Result<DecodedFrame, Decod
         FeedChannel::Ticker => Ok(DecodedPayload::ActiveAssetCtx(Box::new(
             parse_deribit_ticker(&channel, &instrument, data)?,
         ))),
+        FeedChannel::Perpetual => Ok(DecodedPayload::Perpetual(parse_deribit_perpetual(
+            &channel,
+            &instrument,
+            data,
+        )?)),
         FeedChannel::VolatilityIndex { index_name } => Ok(DecodedPayload::VolatilityIndex(
             parse_deribit_volatility_index(&channel, index_name, data)?,
         )),
+        FeedChannel::InstrumentState { kind, currency } => {
+            Ok(DecodedPayload::InstrumentState(parse_deribit_instrument_state(
+                &channel, kind, currency, data,
+            )?))
+        }
     }?;
     Ok(DecodedFrame { channel, data: payload })
 }
@@ -474,6 +503,18 @@ pub fn decode_deribit_channel(channel: &str) -> Option<SubscriptionKey> {
             index_name: index_name.to_owned(),
         }));
     }
+    if let Some(rest) = channel.strip_prefix("instrument.state.") {
+        let mut parts = rest.splitn(2, '.');
+        let kind = parts.next()?.to_owned();
+        let currency = parts.next()?.to_owned();
+        if kind.is_empty() || currency.is_empty() || currency.contains('.') {
+            return None;
+        }
+        return Some(SubscriptionKey::global(FeedChannel::InstrumentState {
+            kind,
+            currency,
+        }));
+    }
     let mut parts = channel.split('.');
     let kind = parts.next()?;
     let instrument_name = parts.next()?.to_owned();
@@ -484,11 +525,62 @@ pub fn decode_deribit_channel(channel: &str) -> Option<SubscriptionKey> {
         "book" => FeedChannel::Book,
         "trades" => FeedChannel::Trades,
         "ticker" => FeedChannel::Ticker,
+        "perpetual" => FeedChannel::Perpetual,
         _ => return None,
     };
     let market = market_from_instrument_name(&instrument_name)?;
     market.validate().ok()?;
     Some(SubscriptionKey::market(market, feed_channel))
+}
+
+fn parse_deribit_perpetual(
+    channel: &str,
+    instrument: &str,
+    data: Value,
+) -> Result<PerpetualPayload, DecodeError> {
+    let object = data
+        .as_object()
+        .ok_or_else(|| malformed(channel, "perpetual data must be an object"))?;
+    Ok(PerpetualPayload {
+        instrument_name: instrument.to_owned(),
+        interest: object
+            .get("interest")
+            .and_then(wire_number_string)
+            .ok_or_else(|| malformed(channel, "missing interest"))?,
+        index_price: object
+            .get("index_price")
+            .and_then(wire_number_string)
+            .ok_or_else(|| malformed(channel, "missing index_price"))?,
+        timestamp: object.get("timestamp").and_then(Value::as_u64),
+    })
+}
+
+fn parse_deribit_instrument_state(
+    channel: &str,
+    kind: &str,
+    currency: &str,
+    data: Value,
+) -> Result<InstrumentStatePayload, DecodeError> {
+    let object = data
+        .as_object()
+        .ok_or_else(|| malformed(channel, "instrument.state data must be an object"))?;
+    let instrument_name = object
+        .get("instrument_name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let state = object
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    Ok(InstrumentStatePayload {
+        kind: kind.to_owned(),
+        currency: currency.to_owned(),
+        instrument_name,
+        state,
+        timestamp: object.get("timestamp").and_then(Value::as_u64),
+    })
 }
 
 fn parse_deribit_volatility_index(
@@ -750,6 +842,14 @@ mod tests {
             deribit_types::FeedChannel::VolatilityIndex { ref index_name } if index_name == "btc_usd"
         ));
         assert!(vol.market.is_none());
+        let perp = decode_deribit_channel("perpetual.BTC_USDC-PERPETUAL.100ms").unwrap();
+        assert_eq!(perp.channel, deribit_types::FeedChannel::Perpetual);
+        let state = decode_deribit_channel("instrument.state.option.USDC").unwrap();
+        assert!(matches!(
+            state.channel,
+            deribit_types::FeedChannel::InstrumentState { ref kind, ref currency }
+                if kind == "option" && currency == "USDC"
+        ));
     }
 
     #[test]

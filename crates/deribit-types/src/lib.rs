@@ -18,7 +18,10 @@ pub use registry::{
     AssetContextData, MetadataSymbol, RegistryDiff, RegistryError, RegistrySnapshot, Symbol,
     SymbolChange, SymbolRegistry,
 };
-pub use subscription::{FeedChannel, SubscriptionKey, SubscriptionState, BTC_VOLATILITY_INDEXES};
+pub use subscription::{
+    is_perpetual_instrument, FeedChannel, SubscriptionKey, SubscriptionState, BTC_INSTRUMENT_STATE,
+    BTC_VOLATILITY_INDEXES,
+};
 pub use universe::{
     accept_instrument, filter_instruments, AcceptedInstrument, DeribitInstrument, RejectReason,
 };
@@ -108,7 +111,17 @@ mod tests {
         let first = registry();
         let mut state = SubscriptionState::from_registry(&first);
         let initial = state.subscribe_delta();
-        assert_eq!(initial.len(), first.len() * 3 + BTC_VOLATILITY_INDEXES.len());
+        assert_eq!(
+            initial.len(),
+            first.len() * 3
+                + first
+                    .symbols()
+                    .iter()
+                    .filter(|s| is_perpetual_instrument(&s.key.instrument_name))
+                    .count()
+                + BTC_VOLATILITY_INDEXES.len()
+                + BTC_INSTRUMENT_STATE.len()
+        );
         assert!(initial.iter().any(|key| {
             key.channel == FeedChannel::Book
                 && key.market.as_ref() == Some(&MarketKey::btc_perpetual())
@@ -116,6 +129,10 @@ mod tests {
         assert!(initial
             .iter()
             .any(|key| key.channel == FeedChannel::Ticker));
+        assert!(initial.iter().any(|key| {
+            key.channel == FeedChannel::Perpetual
+                && key.market.as_ref() == Some(&MarketKey::btc_perpetual())
+        }));
         assert!(initial.iter().any(|key| {
             matches!(
                 &key.channel,
@@ -126,6 +143,20 @@ mod tests {
             matches!(
                 &key.channel,
                 FeedChannel::VolatilityIndex { index_name } if index_name == "btc_usdc"
+            )
+        }));
+        assert!(initial.iter().any(|key| {
+            matches!(
+                &key.channel,
+                FeedChannel::InstrumentState { kind, currency }
+                    if kind == "option" && currency == "BTC"
+            )
+        }));
+        assert!(initial.iter().any(|key| {
+            matches!(
+                &key.channel,
+                FeedChannel::InstrumentState { kind, currency }
+                    if kind == "future" && currency == "USDC"
             )
         }));
         state.mark_acknowledged(initial.clone());

@@ -330,18 +330,30 @@ pub fn deribit_channel(key: &SubscriptionKey) -> Result<String, String> {
             }
             format!("deribit_volatility_index.{index_name}")
         }
-        FeedChannel::Book | FeedChannel::Trades | FeedChannel::Ticker => {
+        FeedChannel::InstrumentState { kind, currency } => {
+            if kind.trim().is_empty() || currency.trim().is_empty() {
+                return Err("instrument.state kind/currency is empty".to_owned());
+            }
+            format!("instrument.state.{kind}.{currency}")
+        }
+        FeedChannel::Book
+        | FeedChannel::Trades
+        | FeedChannel::Ticker
+        | FeedChannel::Perpetual => {
             let market = key
                 .market
                 .as_ref()
                 .ok_or_else(|| "Deribit instrument subscriptions require a market".to_owned())?;
             market.validate().map_err(|e| e.to_string())?;
             let name = &market.instrument_name;
-            match key.channel {
+            match &key.channel {
                 FeedChannel::Book => format!("book.{name}.none.10.100ms"),
                 FeedChannel::Trades => format!("trades.{name}.100ms"),
                 FeedChannel::Ticker => format!("ticker.{name}.100ms"),
-                FeedChannel::VolatilityIndex { .. } => unreachable!(),
+                FeedChannel::Perpetual => format!("perpetual.{name}.100ms"),
+                FeedChannel::VolatilityIndex { .. } | FeedChannel::InstrumentState { .. } => {
+                    unreachable!()
+                }
             }
         }
     })

@@ -7,14 +7,14 @@
 
 use deribit_feed_ws::{
     ActiveAssetCtxPayload, AllDexsAssetCtxsPayload, AllMidsPayload, AssetContext, DecodedFrame,
-    DecodedPayload, DexAssetCtx, L2BookPayload, SubscriptionResponse, TradePayload, TradesPayload,
-    VolatilityIndexPayload,
+    DecodedPayload, DexAssetCtx, InstrumentStatePayload, L2BookPayload, PerpetualPayload,
+    SubscriptionResponse, TradePayload, TradesPayload, VolatilityIndexPayload,
 };
 use deribit_types::{
-    AssetContextData, AssetCtxUpdate, BookLevel, FeedChannel, FeedEvent, FixedPoint, L2BookSnapshot,
-    MarketKey, MarketKind, MidsUpdate, Price, Quantity, SubscriptionAckStatus, SubscriptionKey,
-    SubscriptionStatus, Symbol, SymbolRegistry, Trade, TradeBatch, TradeSide, VolatilityIndexUpdate,
-    BTC_VOLATILITY_INDEXES,
+    AssetContextData, AssetCtxUpdate, BookLevel, FeedChannel, FeedEvent, FixedPoint,
+    InstrumentStateUpdate, L2BookSnapshot, MarketKey, MarketKind, MidsUpdate, PerpetualUpdate,
+    Price, Quantity, SubscriptionAckStatus, SubscriptionKey, SubscriptionStatus, Symbol,
+    SymbolRegistry, Trade, TradeBatch, TradeSide, VolatilityIndexUpdate, BTC_VOLATILITY_INDEXES,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -114,6 +114,12 @@ pub fn normalize_payload(
         DecodedPayload::Trades(value) => normalize_trades(channel, value, registry, received_at_ms),
         DecodedPayload::VolatilityIndex(value) => {
             normalize_volatility_index(channel, value, received_at_ms)
+        }
+        DecodedPayload::Perpetual(value) => {
+            normalize_perpetual(channel, value, registry, received_at_ms)
+        }
+        DecodedPayload::InstrumentState(value) => {
+            normalize_instrument_state(channel, value, received_at_ms)
         }
         DecodedPayload::Unknown(_) => Ok(vec![Normalized::Ignored(IgnoredUnknown {
             channel: channel.to_owned(),
@@ -428,6 +434,50 @@ fn normalize_volatility_index(
         VolatilityIndexUpdate {
             index_name: payload.index_name,
             volatility,
+            exchange_ts_ms: payload.timestamp,
+            received_at_ms,
+        },
+    ))])
+}
+
+fn normalize_perpetual(
+    channel: &str,
+    payload: PerpetualPayload,
+    registry: &SymbolRegistry,
+    received_at_ms: u64,
+) -> NormalizationResult {
+    let Some(market) = resolve_market(registry, &payload.instrument_name, None) else {
+        return Ok(vec![Normalized::Ignored(IgnoredUnknown {
+            channel: channel.to_owned(),
+            coin: Some(payload.instrument_name),
+            market: None,
+        })]);
+    };
+    let interest = parse_fixed(channel, &market.instrument_name, &payload.interest, "interest")?;
+    let index_price =
+        parse_fixed(channel, &market.instrument_name, &payload.index_price, "index_price")?;
+    Ok(vec![Normalized::Event(FeedEvent::Perpetual(PerpetualUpdate {
+        market,
+        interest,
+        index_price,
+        exchange_ts_ms: payload.timestamp,
+        received_at_ms,
+    }))])
+}
+
+fn normalize_instrument_state(
+    _channel: &str,
+    payload: InstrumentStatePayload,
+    received_at_ms: u64,
+) -> NormalizationResult {
+    // Keep option/future/spot lifecycle events even when the instrument is not
+    // in the tradable non-option registry (that is the point of option kind).
+    Ok(vec![Normalized::Event(FeedEvent::InstrumentState(
+        InstrumentStateUpdate {
+            kind: payload.kind,
+            currency: payload.currency,
+            instrument_name: payload.instrument_name,
+            state: payload.state,
             exchange_ts_ms: payload.timestamp,
             received_at_ms,
         },

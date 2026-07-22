@@ -25,17 +25,21 @@ pub enum StreamId {
     Books,
     Trades,
     VolatilityIndex,
+    Perpetual,
+    InstrumentState,
     Status,
 }
 
 impl StreamId {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::Symbols,
         Self::Mids,
         Self::Contexts,
         Self::Books,
         Self::Trades,
         Self::VolatilityIndex,
+        Self::Perpetual,
+        Self::InstrumentState,
         Self::Status,
     ];
 
@@ -47,6 +51,8 @@ impl StreamId {
             Self::Books => "feed-books.msgpack",
             Self::Trades => "feed-trades.msgpack",
             Self::VolatilityIndex => "feed-volatility.msgpack",
+            Self::Perpetual => "feed-perpetual.msgpack",
+            Self::InstrumentState => "feed-instrument-state.msgpack",
             Self::Status => "feed-status.msgpack",
         }
     }
@@ -59,6 +65,8 @@ impl StreamId {
             Self::Books => "feed-books",
             Self::Trades => "feed-trades",
             Self::VolatilityIndex => "feed-volatility",
+            Self::Perpetual => "feed-perpetual",
+            Self::InstrumentState => "feed-instrument-state",
             Self::Status => "feed-status",
         }
     }
@@ -73,6 +81,8 @@ impl From<JournalSource> for StreamId {
             JournalSource::Books => Self::Books,
             JournalSource::Trades => Self::Trades,
             JournalSource::VolatilityIndex => Self::VolatilityIndex,
+            JournalSource::Perpetual => Self::Perpetual,
+            JournalSource::InstrumentState => Self::InstrumentState,
             JournalSource::Status => Self::Status,
         }
     }
@@ -87,6 +97,8 @@ impl From<StreamId> for JournalSource {
             StreamId::Books => Self::Books,
             StreamId::Trades => Self::Trades,
             StreamId::VolatilityIndex => Self::VolatilityIndex,
+            StreamId::Perpetual => Self::Perpetual,
+            StreamId::InstrumentState => Self::InstrumentState,
             StreamId::Status => Self::Status,
         }
     }

@@ -10,6 +10,8 @@ pub enum JournalSource {
     Books,
     Trades,
     VolatilityIndex,
+    Perpetual,
+    InstrumentState,
     Status,
 }
 
@@ -22,6 +24,8 @@ impl JournalSource {
             Self::Books => "feed-books",
             Self::Trades => "feed-trades",
             Self::VolatilityIndex => "feed-volatility",
+            Self::Perpetual => "feed-perpetual",
+            Self::InstrumentState => "feed-instrument-state",
             Self::Status => "feed-status",
         }
     }
@@ -34,6 +38,8 @@ impl JournalSource {
             FeedEvent::L2BookSnapshot(_) | FeedEvent::L2BookDiff(_) => Self::Books,
             FeedEvent::Trades(_) => Self::Trades,
             FeedEvent::VolatilityIndex(_) => Self::VolatilityIndex,
+            FeedEvent::Perpetual(_) => Self::Perpetual,
+            FeedEvent::InstrumentState(_) => Self::InstrumentState,
             FeedEvent::SubscriptionStatus(_) | FeedEvent::WsStatus(_) | FeedEvent::Heartbeat(_) => Self::Status,
         }
     }
@@ -65,6 +71,8 @@ impl JournalRecord<FeedEvent> {
             FeedEvent::L2BookDiff(v) => v.exchange_ts_ms,
             FeedEvent::Trades(v) => v.exchange_ts_ms,
             FeedEvent::VolatilityIndex(v) => v.exchange_ts_ms,
+            FeedEvent::Perpetual(v) => v.exchange_ts_ms,
+            FeedEvent::InstrumentState(v) => v.exchange_ts_ms,
             FeedEvent::Heartbeat(v) => v.exchange_ts_ms,
             FeedEvent::SymbolsSnapshot { .. }
             | FeedEvent::SymbolsDiff { .. }

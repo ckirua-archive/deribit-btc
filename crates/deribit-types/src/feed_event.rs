@@ -101,6 +101,25 @@ pub struct VolatilityIndexUpdate {
     pub received_at_ms: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PerpetualUpdate {
+    pub market: MarketKey,
+    pub interest: Price,
+    pub index_price: Price,
+    pub exchange_ts_ms: Option<u64>,
+    pub received_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InstrumentStateUpdate {
+    pub kind: String,
+    pub currency: String,
+    pub instrument_name: String,
+    pub state: String,
+    pub exchange_ts_ms: Option<u64>,
+    pub received_at_ms: u64,
+}
+
 /// Normalized public event model. The serde tag gives named MessagePack variants.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
@@ -113,6 +132,8 @@ pub enum FeedEvent {
     L2BookDiff(L2BookDiff),
     Trades(TradeBatch),
     VolatilityIndex(VolatilityIndexUpdate),
+    Perpetual(PerpetualUpdate),
+    InstrumentState(InstrumentStateUpdate),
     SubscriptionStatus(SubscriptionStatus),
     WsStatus(WsStatus),
     Heartbeat(Heartbeat),
@@ -126,10 +147,12 @@ impl FeedEvent {
             Self::L2BookSnapshot(v) => Some(&v.market),
             Self::L2BookDiff(v) => Some(&v.market),
             Self::Trades(v) => Some(&v.market),
+            Self::Perpetual(v) => Some(&v.market),
             Self::SubscriptionStatus(v) => v.key.market.as_ref(),
             Self::SymbolsSnapshot { .. }
             | Self::SymbolsDiff { .. }
             | Self::VolatilityIndex(_)
+            | Self::InstrumentState(_)
             | Self::WsStatus(_)
             | Self::Heartbeat(_) => None,
         }
@@ -143,6 +166,8 @@ impl FeedEvent {
             Self::L2BookDiff(v) => v.received_at_ms,
             Self::Trades(v) => v.received_at_ms,
             Self::VolatilityIndex(v) => v.received_at_ms,
+            Self::Perpetual(v) => v.received_at_ms,
+            Self::InstrumentState(v) => v.received_at_ms,
             Self::SubscriptionStatus(v) => v.received_at_ms,
             Self::WsStatus(v) => v.received_at_ms,
             Self::Heartbeat(v) => v.received_at_ms,

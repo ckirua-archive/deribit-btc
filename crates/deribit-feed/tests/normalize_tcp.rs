@@ -66,6 +66,29 @@ fn normalizes_deribit_book_trades_and_ticker() {
     };
     assert_eq!(update.index_name, "btc_usd");
     assert_eq!(update.volatility.to_string(), "48.25");
+
+    let perp = decode_frame(
+        r#"{"jsonrpc":"2.0","method":"subscription","params":{"channel":"perpetual.BTC-PERPETUAL.100ms","data":{"interest":0.0001,"index_price":65000.0,"timestamp":1700000005}}}"#,
+    )
+    .unwrap();
+    let events = normalize_frame(perp, &registry, 1700000104).unwrap();
+    let Some(Normalized::Event(FeedEvent::Perpetual(update))) = events.first() else {
+        panic!("expected perpetual, got {events:?}");
+    };
+    assert_eq!(update.market, MarketKey::btc_perpetual());
+    assert_eq!(update.interest.to_string(), "0.0001");
+
+    let state = decode_frame(
+        r#"{"jsonrpc":"2.0","method":"subscription","params":{"channel":"instrument.state.option.BTC","data":{"timestamp":1700000006,"state":"open","instrument_name":"BTC-25SEP26-60000-C"}}}"#,
+    )
+    .unwrap();
+    let events = normalize_frame(state, &registry, 1700000105).unwrap();
+    let Some(Normalized::Event(FeedEvent::InstrumentState(update))) = events.first() else {
+        panic!("expected instrument state, got {events:?}");
+    };
+    assert_eq!(update.kind, "option");
+    assert_eq!(update.instrument_name, "BTC-25SEP26-60000-C");
+    assert_eq!(update.state, "open");
 }
 
 #[test]

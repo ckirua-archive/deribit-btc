@@ -47,6 +47,12 @@ fn session_emits_deribit_book_and_trades_channels() {
     assert!(messages
         .iter()
         .any(|message| message.contains("deribit_volatility_index.btc_usdc")));
+    assert!(messages
+        .iter()
+        .any(|message| message.contains("perpetual.BTC-PERPETUAL.100ms")));
+    assert!(messages
+        .iter()
+        .any(|message| message.contains("instrument.state.option.BTC")));
 }
 
 #[test]
@@ -100,10 +106,10 @@ fn initial_desired_set_has_three_channels_per_symbol() {
     let report = session
         .initial_full_subscribe()
         .expect("initial subscription set should send");
-    // 3 instruments × book/trades/ticker + 2 BTC volatility indexes
-    assert_eq!(session.desired().len(), 11);
-    assert_eq!(report.subscribed.len(), 11);
-    assert_eq!(session.pending_subscriptions().len(), 11);
+    // 3 instruments × book/trades/ticker + 1 perpetual + 2 DVOL + 5 instrument.state
+    assert_eq!(session.desired().len(), 17);
+    assert_eq!(report.subscribed.len(), 17);
+    assert_eq!(session.pending_subscriptions().len(), 17);
 }
 
 #[test]
